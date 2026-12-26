@@ -1,0 +1,26 @@
+# Private runtime state
+.env
+.env.*
+!.env.example
+beta-data/
+web-data/
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+*smoke-result.json
+*replay-results.json
+config.py
+auth
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

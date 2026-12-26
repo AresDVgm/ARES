@@ -1,0 +1,13 @@
+# Preparation checks
+
+- 68 isolated Python unit/integration tests passed in 42.387 seconds (`python -m unittest discover`). Tests use temporary data directories and mock Telegram/RPC where applicable; historical fixtures contain public chain facts only.
+- Offline CLI smoke test passed: local HTTP page returned 200, synthetic account registration succeeded, empty watchlist verified, and Telegram reported unconfigured. No public chain or Telegram requests were made during this smoke test.
+- A whitelist included the active dashboard, Python source/tests, empty registry schemas and test-only invented labels and minimized CATFI fixture facts. No repository history, private watchlists, logs, live databases, live-smoke reports, actual credentials, account/session tokens, or unverified production raster graphics were copied.
+- Text scan for local-machine paths, personal mailing addresses, known active test watch address, common API token formats, JWTs and long URL keys produced no matches. This is a limited static scan, not proof of absence of every possible secret; independently review before publication.
+- Embedded fonts retain full OFL notices; the owner-confirmed ARES-generated graph and avatar-derived logo were restored. No third-party IDLs or proprietary source datasets are bundled. The owner selected AGPL-3.0-only; complete unchanged GNU license included (SHA-256 `0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0`). External label registries are omitted and replaced with empty runtime schemas; tests use synthetic labels.
+
+Not verified in this preparation: complete live monitoring over an extended period, real Telegram delivery, Linux execution, public deployment hardening, legal/privacy review of distribution or every third-party source's terms, or pixel parity with the production dashboard. These checks do not constitute a security audit or production readiness certification.
+
+Final embedded artwork SHA-256: avatar-derived 180px icon `73c3636738584eeace46157155e73dc4394a496a120f81a85110fd8ed99124b9`; 1672×941 graph `ec09da41749874e1a0cc9ffcced6fe0ee7fd9807b196d08b158b74078f623719`. Original generated visual provenance retained. A limited metadata check found no email or local-path patterns in the PNG provenance chunk.
+
+Canonical repository link verified in the home navigation, documentation header and authenticated dashboard header. Local offline HTTP smoke and 13 web-service regression tests passed after adding these links. The repository is the intended upstream source; the corresponding-source offer must match any modified running deployment.

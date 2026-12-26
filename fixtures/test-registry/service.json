@@ -1,0 +1,12 @@
+{
+  "network": "solana-mainnet",
+  "addresses": [
+    {
+      "address": "gBxS1f6uyyGPuW5MzGBukidSb71jdsCb5fZaoSzULE5",
+      "name": "Test service",
+      "source": "https://example.invalid/test-fixture",
+      "checked_at": "2026-01-01",
+      "category": "transaction_tip"
+    }
+  ]
+}

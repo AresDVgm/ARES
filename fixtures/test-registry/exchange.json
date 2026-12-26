@@ -1,0 +1,21 @@
+{
+  "network": "solana-mainnet",
+  "addresses": [
+    {
+      "address": "cGfHiC6Kgg3FpFZvgwGcswsCRtp4aBP2fzuXRQPizuN",
+      "exchange": "Test exchange A",
+      "label": "Hypothetical test boundary",
+      "source": "https://example.invalid/test-fixture",
+      "checked_at": "2026-01-01",
+      "category": "cex"
+    },
+    {
+      "address": "A77HErqtfN1hLLpvZ9pCtu66FEtM8BveoaKbbMoZ4RiR",
+      "exchange": "Test exchange B",
+      "label": "Hypothetical test boundary",
+      "source": "https://example.invalid/test-fixture",
+      "checked_at": "2026-01-01",
+      "category": "cex"
+    }
+  ]
+}

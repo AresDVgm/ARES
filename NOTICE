@@ -1,0 +1,11 @@
+ARES — Alpha Radar Event Signal for pump.fun
+Copyright 2026 ARES contributors
+SPDX-License-Identifier: AGPL-3.0-only
+
+See LICENSE for the complete GNU Affero General Public License version 3.
+Third-party font notices are in THIRD_PARTY_NOTICES.md and web.html.
+No claim is made to third-party marks or public blockchain data.
+Source distribution and remote-use requirements: see README.md and AGPL section 13.
+
+Canonical project source: https://github.com/AresDVgm/ARES
+Modified network deployments must link to their own corresponding running source.

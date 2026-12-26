@@ -1,0 +1,294 @@
+"""ARES invite-only, isolated-account beta server. No trading or external notifications."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import logging
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from urllib.parse import urlsplit
+
+from ares_web import PasswordGate, WebServer, SESSION_SECONDS
+from web_runtime import Monitor, Rpc
+from web_store import WatchStore
+from beta_telegram import TelegramSubscriptions
+
+BASE=Path(__file__).resolve().parent
+USERNAME=re.compile(r'[a-z0-9][a-z0-9_.@-]{2,63}\Z')
+MAX_USERS=10
+LOCAL_PASSWORD_MIN=6
+PUBLIC_PASSWORD_MIN=12
+PASSWORD_MAX=240
+
+
+def private_dir(path):
+    path=Path(path)
+    path.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if os.name!='nt': path.chmod(0o700)
+    return path
+
+
+class InviteGate:
+    def __init__(self,path,invite,max_users=MAX_USERS,password_min_length=PUBLIC_PASSWORD_MIN):
+        self.path=Path(path)
+        private_dir(self.path.parent)
+        self.invite=invite
+        self.max_users=max_users
+        if password_min_length not in (LOCAL_PASSWORD_MIN,PUBLIC_PASSWORD_MIN):
+            raise ValueError('Invalid password minimum.')
+        self.password_min_length=password_min_length
+        self.lock=threading.RLock()
+        self.sessions={}
+        self.attempts={}
+        self.global_attempts=[]
+        self.dummy_salt=secrets.token_bytes(16)
+        with closing(self.connect()) as db,db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("""CREATE TABLE IF NOT EXISTS accounts(
+                id TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt BLOB NOT NULL,
+                digest BLOB NOT NULL, created_at INTEGER NOT NULL)""")
+        if os.name!='nt': self.path.chmod(0o600)
+
+    def connect(self):
+        db=sqlite3.connect(self.path,timeout=8)
+        db.row_factory=sqlite3.Row
+        return db
+
+    @staticmethod
+    def normalize(username):
+        username=username.strip().lower() if isinstance(username,str) else ''
+        return username if USERNAME.fullmatch(username) else ''
+
+    def valid_password(self,password):
+        return isinstance(password,str) and self.password_min_length<=len(password)<=PASSWORD_MAX
+
+    @staticmethod
+    def token_key(token):
+        if not isinstance(token,str) or not 1<=len(token)<=128:return ''
+        return hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+    def prune(self,now):
+        self.sessions={key:value for key,value in self.sessions.items() if value[2]>now}
+        self.global_attempts=[t for t in self.global_attempts if t>now-60]
+        self.attempts={key:[t for t in values if t>now-30] for key,values in self.attempts.items() if values and values[-1]>now-30}
+
+    def allow_attempt(self,username):
+        now=time.monotonic();self.prune(now)
+        attempts=self.attempts.setdefault(username or 'invalid',[])
+        if len(attempts)>=8 or len(self.global_attempts)>=60:return False
+        attempts.append(now);self.global_attempts.append(now);return True
+
+    def issue(self,account):
+        now=time.monotonic();self.prune(now)
+        own=[k for k,v in self.sessions.items() if v[0]==account['id']]
+        if len(own)>=4:self.sessions.pop(own[0])
+        if len(self.sessions)>=self.max_users*4:self.sessions.pop(next(iter(self.sessions)))
+        token=secrets.token_urlsafe(34)
+        self.sessions[self.token_key(token)]=(account['id'],account['username'],now+SESSION_SECONDS)
+        return token
+
+    def verify(self,username,password):
+        username=self.normalize(username)
+        with self.lock:
+            if not self.allow_attempt(username):return None,'Too many attempts. Wait 30 seconds.'
+            with closing(self.connect()) as db:
+                row=db.execute("SELECT id,username,salt,digest FROM accounts WHERE username=?",(username,)).fetchone()
+            if self.valid_password(password):
+                actual=PasswordGate.derive(password,bytes(row['salt']) if row else self.dummy_salt)
+                correct=hmac.compare_digest(actual,bytes(row['digest']) if row else bytes(32))
+            else:correct=False
+            if row is None or not correct:return None,'Invalid username or password.'
+            self.attempts.pop(username,None)
+            return self.issue(row),None
+
+    def register(self,username,password,invite):
+        username=self.normalize(username)
+        with self.lock:
+            if not self.allow_attempt(username):return None,'Too many attempts. Wait 30 seconds.'
+            if not self.invite or not isinstance(invite,str) or len(invite)>256 or not hmac.compare_digest(invite.encode(),self.invite.encode()):
+                return None,'Invalid invitation code.'
+            if not username or not self.valid_password(password):
+                return None,'Use a 3–64 character username and a 12–240 character password.'
+            salt=secrets.token_bytes(16);digest=PasswordGate.derive(password,salt);account_id=secrets.token_hex(16)
+            with closing(self.connect()) as db,db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]>=self.max_users:
+                    return None,'Beta capacity reached.'
+                if db.execute("SELECT 1 FROM accounts WHERE username=?",(username,)).fetchone():
+                    return None,'Account could not be created.'
+                db.execute("INSERT INTO accounts VALUES(?,?,?,?,?)",(account_id,username,salt,digest,int(time.time())))
+            self.attempts.pop(username,None)
+            return self.issue({'id':account_id,'username':username}),None
+
+    def identity(self,session):
+        key=self.token_key(session)
+        with self.lock:
+            value=self.sessions.get(key)
+            if value and value[2]>time.monotonic():
+                return {'id':value[0],'username':value[1]}
+            self.sessions.pop(key,None)
+            return None
+
+    def valid(self,session):return self.identity(session) is not None
+
+    def revoke(self,session):
+        with self.lock:self.sessions.pop(self.token_key(session),None)
+
+    def account_ids(self):
+        with closing(self.connect()) as db:
+            return [r['id'] for r in db.execute("SELECT id FROM accounts ORDER BY created_at")]
+
+
+class BetaRpc(Rpc):
+    """One bounded shared RPC budget across all tenant monitors."""
+    def __init__(self,urls,interval=.42):
+        super().__init__(urls)
+        self.interval=max(.35,float(interval))
+        self.tenant_lock=threading.Lock()
+        self.next_tenant_request=0.0
+
+    def call(self,method,params):
+        with self.tenant_lock:
+            remaining=self.next_tenant_request-time.monotonic()
+            if remaining>0:time.sleep(remaining)
+            self.next_tenant_request=time.monotonic()+self.interval
+        return super().call(method,params)
+
+
+class TenantMonitors:
+    def __init__(self,root,rpc,offline=False):
+        self.root=private_dir(root)
+        self.rpc=rpc
+        self.offline=offline
+        self.lock=threading.RLock()
+        self.monitors={}
+        self.closed=False
+
+    def get(self,account_id):
+        if not re.fullmatch(r'[a-f0-9]{32}',account_id):raise ValueError('Invalid account.')
+        with self.lock:
+            if self.closed:raise RuntimeError('Beta stopping.')
+            if account_id not in self.monitors:
+                directory=private_dir(self.root/account_id)
+                store=WatchStore(directory/'ares.sqlite3')
+                if os.name!='nt':store.path.chmod(0o600)
+                monitor=Monitor(store,self.rpc,offline=self.offline,telegram=False)
+                self.monitors[account_id]=monitor
+                monitor.start()
+            return self.monitors[account_id]
+
+    def close(self):
+        with self.lock:
+            self.closed=True
+            monitors=list(self.monitors.values())
+        for monitor in monitors:monitor.close()
+
+
+class BetaServer(WebServer):
+    def __init__(self,address,gate,tenants,page,public_origin=None):
+        # A browser's only public route is through the HTTPS reverse proxy; no direct public bind.
+        if address[0]!='127.0.0.1':raise ValueError('Beta server must bind to loopback.')
+        origin=urlsplit(public_origin) if public_origin else None
+        if origin and (origin.scheme!='https' or not origin.hostname or origin.username or origin.password or origin.path not in ('','/') or origin.query or origin.fragment):
+            raise ValueError('Public beta origin must be an exact HTTPS origin.')
+        if origin and gate.password_min_length<PUBLIC_PASSWORD_MIN:
+            raise ValueError('Public beta requires passwords of at least 12 characters.')
+        self.tenants=tenants
+        self.personal_telegram=TelegramSubscriptions(gate.path.parent/'telegram.sqlite3',tenants,
+            os.environ.get('ARES_PERSONAL_TELEGRAM_TOKEN',''),os.environ.get('ARES_PERSONAL_TELEGRAM_USERNAME',''),offline=tenants.offline)
+        self.request_slots=threading.BoundedSemaphore(32)
+        self.lookup_lock=threading.Lock()
+        self.lookup_attempts={}
+        super().__init__(address,gate,None,page)
+        self.beta=True
+        self.registration_enabled=bool(gate.invite)
+        self.watch_limit=1
+        self.saved_limit=10
+        if origin:
+            self.host=origin.netloc
+            self.origin=f'https://{origin.netloc}'
+            self.secure_cookie=True
+
+    request_queue_size=64
+
+    def process_request(self,request,client_address):
+        if not self.request_slots.acquire(blocking=False):
+            self.shutdown_request(request);return
+        try:super().process_request(request,client_address)
+        except BaseException:
+            self.request_slots.release();raise
+
+    def process_request_thread(self,request,client_address):
+        try:super().process_request_thread(request,client_address)
+        finally:self.request_slots.release()
+
+    def allow_lookup(self,session):
+        account=self.gate.identity(session)
+        if not account:return False
+        with self.lookup_lock:
+            now=time.monotonic()
+            attempts=[t for t in self.lookup_attempts.get(account['id'],[]) if t>now-60]
+            if len(attempts)>=6:return False
+            attempts.append(now);self.lookup_attempts[account['id']]=attempts
+            return True
+
+    def session_info(self,session):
+        account=self.gate.identity(session)
+        return {'authenticated':bool(account),'username':account['username'] if account else '',
+                'registration_enabled':self.registration_enabled,'beta':True,'watch_limit':self.watch_limit,'saved_limit':self.saved_limit,
+                'telegram_enabled':False,'password_min_length':self.gate.password_min_length,'password_max_length':PASSWORD_MAX}
+
+    def resolve(self,session):
+        account=self.gate.identity(session)
+        return self.tenants.get(account['id']) if account else None
+
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--port',type=int,default=8766)
+    parser.add_argument('--data-dir',type=Path,default=BASE/'beta-data')
+    parser.add_argument('--offline',action='store_true',help='Use no Solana RPC or external notifications.')
+    parser.add_argument('--max-users',type=int,default=MAX_USERS)
+    parser.add_argument('--rpc-interval',type=float,default=.42,help='Minimum seconds between shared RPC requests.')
+    parser.add_argument('--public-origin',default=os.environ.get('ARES_PUBLIC_ORIGIN',''))
+    args=parser.parse_args()
+    if not 1024<=args.port<=65535 or not 1<=args.max_users<=20:parser.error('Invalid port or beta capacity.')
+    if not .35<=args.rpc_interval<=60:parser.error('Invalid RPC request interval.')
+    logging.basicConfig(level=logging.INFO,format='%(message)s')
+    # The beta uses shared bounded HTTP polling; do not spawn separate private WSS subscriptions per user.
+    os.environ.pop('ARES_STREAM_URL',None)
+    invite=os.environ.get('ARES_BETA_INVITE','')
+    if args.public_origin and len(invite)<16:parser.error('Set a high-entropy ARES_BETA_INVITE before HTTPS beta.')
+    if not invite and not args.public_origin:
+        invite=secrets.token_urlsafe(22)
+        print('Local beta invitation: '+invite,flush=True)
+    root=private_dir(args.data_dir)
+    gate=InviteGate(root/'accounts.sqlite3',invite,args.max_users,
+                    password_min_length=PUBLIC_PASSWORD_MIN if args.public_origin else LOCAL_PASSWORD_MIN)
+    rpc_url=os.environ.get('ARES_RPC_URL','').strip() or 'https://api.mainnet-beta.solana.com'
+    if args.public_origin and not args.offline and rpc_url=='https://api.mainnet-beta.solana.com':
+        parser.error('Configure a dedicated HTTPS RPC for public beta.')
+    rpc=BetaRpc([] if args.offline else [rpc_url],interval=args.rpc_interval)
+    if not args.offline and not rpc.urls:parser.error('ARES_RPC_URL must be HTTPS.')
+    tenants=TenantMonitors(root/'tenants',rpc,offline=args.offline)
+    try:
+        # Resume previously configured account monitors; no Telegram delivery in beta.
+        for account_id in gate.account_ids():tenants.get(account_id)
+        with BetaServer(('127.0.0.1',args.port),gate,tenants,BASE/'web.html',args.public_origin or None) as server:
+            print('ARES beta: '+server.origin+' (Ctrl+C to stop)',flush=True)
+            server.personal_telegram.start()
+            try:server.serve_forever()
+            finally:server.personal_telegram.close()
+    except KeyboardInterrupt:pass
+    finally:tenants.close()
+
+
+if __name__=='__main__':main()
+
