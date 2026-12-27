@@ -1,0 +1,23 @@
+[Unit]
+Description=ARES invite-only beta (staging)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=aresbeta
+Group=aresbeta
+WorkingDirectory=/opt/ares-beta
+EnvironmentFile=/etc/ares-beta.env
+ExecStart=/usr/bin/python3 -B /opt/ares-beta/ares_beta.py --data-dir /var/lib/ares-beta --port 8766 --max-users 10
+Restart=on-failure
+RestartSec=5
+StateDirectory=ares-beta
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
+

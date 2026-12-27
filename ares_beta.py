@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import hmac
 import logging
+import json
 import os
 from pathlib import Path
 import re
@@ -19,6 +20,7 @@ from ares_web import PasswordGate, WebServer, SESSION_SECONDS
 from web_runtime import Monitor, Rpc
 from web_store import WatchStore
 from beta_telegram import TelegramSubscriptions
+from personal_bots import PersonalBotSubscriptions
 
 BASE=Path(__file__).resolve().parent
 USERNAME=re.compile(r'[a-z0-9][a-z0-9_.@-]{2,63}\Z')
@@ -115,7 +117,7 @@ class InviteGate:
             if not self.invite or not isinstance(invite,str) or len(invite)>256 or not hmac.compare_digest(invite.encode(),self.invite.encode()):
                 return None,'Invalid invitation code.'
             if not username or not self.valid_password(password):
-                return None,'Use a 3–64 character username and a 12–240 character password.'
+                return None,'Use a 3вЂ“64 character username and a 12вЂ“240 character password.'
             salt=secrets.token_bytes(16);digest=PasswordGate.derive(password,salt);account_id=secrets.token_hex(16)
             with closing(self.connect()) as db,db:
                 db.execute("BEGIN IMMEDIATE")
@@ -146,30 +148,76 @@ class InviteGate:
             return [r['id'] for r in db.execute("SELECT id FROM accounts ORDER BY created_at")]
 
 
-class BetaRpc(Rpc):
-    """One bounded shared RPC budget across all tenant monitors."""
-    def __init__(self,urls,interval=.42):
-        super().__init__(urls)
-        self.interval=max(.35,float(interval))
-        self.tenant_lock=threading.Lock()
-        self.next_tenant_request=0.0
+PUBLIC_FALLBACK='https://solana-rpc.publicnode.com'
 
-    def call(self,method,params):
-        with self.tenant_lock:
-            remaining=self.next_tenant_request-time.monotonic()
-            if remaining>0:time.sleep(remaining)
-            self.next_tenant_request=time.monotonic()+self.interval
-        return super().call(method,params)
+
+def configured_rpc_urls(env):
+    explicit=env.get('ARES_RPC_URLS','').strip()
+    keys=env.get('HELIUS_API_KEYS','').strip()
+    single=env.get('ARES_RPC_URL','').strip()
+    if not explicit and not keys and (not single or single==PUBLIC_FALLBACK):
+        config_path=Path(env.get('ARES_RPC_CONFIG') or (Path(env.get('LOCALAPPDATA') or Path.home()/'.config')/'ARES'/'rpc.json'))
+        if config_path.is_file():
+            try:
+                if config_path.stat().st_size>16384:raise ValueError
+                config=json.loads(config_path.read_text(encoding='utf-8-sig'))
+                values=config.get('primary_urls',[]);private_keys=config.get('helius_api_keys',[])
+                if not all(isinstance(items,list) and len(items)<=2 and all(isinstance(x,str) and x.strip() for x in items) for items in (values,private_keys)):raise ValueError
+                explicit=','.join(values);keys=','.join(private_keys)
+            except (OSError,ValueError,TypeError,AttributeError):
+                raise ValueError('Invalid local RPC configuration; no credential values logged.') from None
+    if explicit:
+        primary=[part.strip() for part in re.split(r'[,;\n]+',explicit) if part.strip()]
+    elif keys:
+        from urllib.parse import quote
+        primary=['https://mainnet.helius-rpc.com/?api-key='+quote(key.strip(),safe='') for key in keys.split(',') if key.strip()]
+    elif single and single!=PUBLIC_FALLBACK:
+        primary=[single]
+    else:primary=[]
+    return primary,[PUBLIC_FALLBACK]
+
+
+class BetaRpc(Rpc):
+    """One shared request budget for rotating primaries and reserve RPC."""
+    def __init__(self,urls,interval=.42,*,fallback=()):
+        super().__init__(urls,fallback=fallback,interval=max(.35,float(interval)))
 
 
 class TenantMonitors:
-    def __init__(self,root,rpc,offline=False):
+    def __init__(self,root,rpc,offline=False,yellowstone_token=""):
         self.root=private_dir(root)
         self.rpc=rpc
         self.offline=offline
         self.lock=threading.RLock()
         self.monitors={}
         self.closed=False
+        self.routes={}
+        self.yellowstone=None
+        if yellowstone_token and not offline:
+            from web_yellowstone import YellowstoneFeed
+            self.yellowstone=YellowstoneFeed(yellowstone_token,self.stream_addresses,self.dispatch_yellowstone)
+            self.yellowstone.start()
+
+    def stream_addresses(self):
+        with self.lock:
+            monitors=list(self.monitors.values())
+        routes={}
+        for monitor in monitors:
+            for watch in monitor.store.watches():
+                if watch['active']:routes.setdefault(watch['address'],[])
+        for monitor in monitors:
+            for address in monitor.stream_wallets():
+                routes.setdefault(address,[]).append(monitor)
+        with self.lock:
+            self.routes=routes
+        return tuple(routes)
+
+    def dispatch_yellowstone(self,signature,tx):
+        keys={row['pubkey'] for row in tx['transaction']['message']['accountKeys']}
+        with self.lock:
+            monitors={monitor for key in keys for monitor in self.routes.get(key,())}
+        for monitor in monitors:
+            monitor.enqueue_yellowstone(signature,tx)
 
     def get(self,account_id):
         if not re.fullmatch(r'[a-f0-9]{32}',account_id):raise ValueError('Invalid account.')
@@ -182,12 +230,17 @@ class TenantMonitors:
                 monitor=Monitor(store,self.rpc,offline=self.offline,telegram=False)
                 self.monitors[account_id]=monitor
                 monitor.start()
+                if self.yellowstone:monitor.enable_yellowstone(self.yellowstone)
             return self.monitors[account_id]
 
     def close(self):
         with self.lock:
             self.closed=True
             monitors=list(self.monitors.values())
+        if self.yellowstone:self.yellowstone.close()
+        for monitor in monitors:
+            monitor.stop_event.set()
+            monitor.stream_wake.set()
         for monitor in monitors:monitor.close()
 
 
@@ -201,11 +254,13 @@ class BetaServer(WebServer):
         if origin and gate.password_min_length<PUBLIC_PASSWORD_MIN:
             raise ValueError('Public beta requires passwords of at least 12 characters.')
         self.tenants=tenants
-        self.personal_telegram=TelegramSubscriptions(gate.path.parent/'telegram.sqlite3',tenants,
+        self.personal_telegram=PersonalBotSubscriptions(gate.path.parent/'telegram.sqlite3',tenants,
             os.environ.get('ARES_PERSONAL_TELEGRAM_TOKEN',''),os.environ.get('ARES_PERSONAL_TELEGRAM_USERNAME',''),offline=tenants.offline)
         self.request_slots=threading.BoundedSemaphore(32)
         self.lookup_lock=threading.Lock()
         self.lookup_attempts={}
+        self.read_lock=threading.Lock()
+        self.read_attempts={}
         super().__init__(address,gate,None,page)
         self.beta=True
         self.registration_enabled=bool(gate.invite)
@@ -237,6 +292,19 @@ class BetaServer(WebServer):
             attempts=[t for t in self.lookup_attempts.get(account['id'],[]) if t>now-60]
             if len(attempts)>=6:return False
             attempts.append(now);self.lookup_attempts[account['id']]=attempts
+            return True
+
+    def allow_read(self,session,bucket):
+        account=self.gate.identity(session)
+        if not account:return False
+        limit,window=(25,5) if bucket=='state' else (30,10)
+        now=time.monotonic()
+        key=(account['id'],bucket)
+        with self.read_lock:
+            attempts=[stamp for stamp in self.read_attempts.get(key,[]) if stamp>now-window]
+            if len(attempts)>=limit:return False
+            attempts.append(now)
+            self.read_attempts[key]=attempts
             return True
 
     def session_info(self,session):
@@ -272,12 +340,21 @@ def main():
     root=private_dir(args.data_dir)
     gate=InviteGate(root/'accounts.sqlite3',invite,args.max_users,
                     password_min_length=PUBLIC_PASSWORD_MIN if args.public_origin else LOCAL_PASSWORD_MIN)
-    rpc_url=os.environ.get('ARES_RPC_URL','').strip() or 'https://api.mainnet-beta.solana.com'
-    if args.public_origin and not args.offline and rpc_url=='https://api.mainnet-beta.solana.com':
+    try:primary,reserve=([],[]) if args.offline else configured_rpc_urls(os.environ)
+    except ValueError as exc:parser.error(str(exc))
+    rpc=BetaRpc([] if args.offline else primary,interval=args.rpc_interval,fallback=[] if args.offline else reserve)
+    if primary and not args.offline and not rpc.primary:parser.error('Configured primary RPC URLs must be HTTPS.')
+    if args.public_origin and not args.offline and not any(urlsplit(url).hostname not in {'api.mainnet-beta.solana.com','solana-rpc.publicnode.com'} for url in rpc.primary):
         parser.error('Configure a dedicated HTTPS RPC for public beta.')
-    rpc=BetaRpc([] if args.offline else [rpc_url],interval=args.rpc_interval)
-    if not args.offline and not rpc.urls:parser.error('ARES_RPC_URL must be HTTPS.')
-    tenants=TenantMonitors(root/'tenants',rpc,offline=args.offline)
+    if not args.offline:logging.info('RPC configuration: %d primary, %d reserve',len(rpc.primary),len(rpc.fallback))
+    yellowstone_token=os.environ.pop('ARES_PUBLICNODE_GRPC_TOKEN','').strip()
+    if not args.offline and not yellowstone_token and os.name=='nt':
+        try:
+            from yellowstone_credentials import load_token
+            yellowstone_token=load_token()
+        except (OSError,ValueError,UnicodeError):
+            logging.warning('Yellowstone credential unavailable; Helius recovery remains active.')
+    tenants=TenantMonitors(root/'tenants',rpc,offline=args.offline,yellowstone_token=yellowstone_token)
     try:
         # Resume previously configured account monitors; no Telegram delivery in beta.
         for account_id in gate.account_ids():tenants.get(account_id)

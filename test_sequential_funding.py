@@ -1,11 +1,11 @@
-from test_registry_helpers import fixture_registry
 import csv,json,tempfile,time,unittest
 from pathlib import Path
 from unittest.mock import patch
 from web_store import WatchStore
 from web_chain import read_transfers
 from test_catfi_regression import MASTER,BUYER,MINT,FIXTURES
-from test_exchange_boundary import TEST_EXCHANGE_A
+from test_exchange_boundary import TEST_EXCHANGE_A as BINANCE
+from test_registry_helpers import fixture_registry
 
 WALLETS=[
  '5ngKNaQdSq7YE1iFAm58UNsQYXQxWWT3exs7cqUSjtqN',
@@ -90,11 +90,11 @@ class SequentialTests(unittest.TestCase):
         self.flush(offset+15)
     self.assertFalse(self.alerts())
  def test_exchange_funding_is_not_part_of_sequential_cluster(self):
-    for i,(sender,target) in enumerate(((MASTER,WALLETS[0]),(MASTER,TEST_EXCHANGE_A),(TEST_EXCHANGE_A,WALLETS[1]),(MASTER,WALLETS[2]))):
+    for i,(sender,target) in enumerate(((MASTER,WALLETS[0]),(MASTER,BINANCE),(BINANCE,WALLETS[1]),(MASTER,WALLETS[2]))):
         self.transfer(sender,target,i*30)
         self.flush(i*30+15)
     self.assertFalse(self.alerts())
-    self.assertNotIn(TEST_EXCHANGE_A,self.store.known_wallets(MASTER))
+    self.assertNotIn(BINANCE,self.store.known_wallets(MASTER))
     self.assertNotIn(WALLETS[1],self.store.known_wallets(MASTER))
  def test_different_senders_are_not_combined(self):
     self.transfer(MASTER,WALLETS[0],0);self.flush(15)

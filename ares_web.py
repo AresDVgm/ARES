@@ -21,7 +21,7 @@ from urllib.parse import parse_qs,urlsplit
 
 from web_chain import valid_address
 from web_runtime import Monitor,Rpc
-from web_store import WatchStore
+from web_store import WatchStore,HistoryChanged,InvestigationNotFound
 
 BASE=Path(__file__).resolve().parent
 SYSTEM_USER='admin'
@@ -153,7 +153,11 @@ class WebHandler(BaseHTTPRequestHandler):
             self.send_header('Set-Cookie',f'{COOKIE}={cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age={ttl}'+secure)
         if self.server.secure_cookie: self.send_header('Strict-Transport-Security','max-age=31536000')
         self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # A browser can abandon a pending response when it navigates or reloads.
+            return
 
     def error(self,status,message):
         self.reply(status,{'error':message})
@@ -185,11 +189,56 @@ class WebHandler(BaseHTTPRequestHandler):
         elif path.path=='/api/telegram' and self.server.beta:
             account=self.server.gate.identity(session)
             if not account:self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.');return
+            if not self.server.allow_read(session,'research'):
+                self.error(HTTPStatus.TOO_MANY_REQUESTS,'Too many panel requests. Try again shortly.')
+                return
             self.reply(HTTPStatus.OK,self.server.personal_telegram.status(account['id']))
+        elif path.path in ('/api/investigation','/api/cluster-history','/api/collections'):
+            service=self.server.resolve(session)
+            if service is None:
+                self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.')
+                return
+            if self.server.beta and not self.server.allow_read(session,'research'):
+                self.error(HTTPStatus.TOO_MANY_REQUESTS,'Too many panel requests. Try again shortly.')
+                return
+            try:
+                parameters=parse_qs(path.query,keep_blank_values=True,max_num_fields=4)
+                if any(len(values)!=1 for values in parameters.values()):
+                    raise ValueError('Invalid query parameters.')
+                query={name:values[0] for name,values in parameters.items()}
+                if path.path=='/api/investigation':
+                    if set(query)!={'address'}:
+                        raise ValueError('Enter an investigation address.')
+                    outcome=service.store.investigation(query['address'])
+                elif path.path=='/api/cluster-history':
+                    if not set(query)<={'master','kind','before','limit'} or 'master' not in query:
+                        raise ValueError('Invalid history query.')
+                    raw_limit=query.get('limit','100')
+                    if not re.fullmatch(r'[0-9]{1,3}',raw_limit):
+                        raise ValueError('Invalid page size.')
+                    outcome=service.store.cluster_history(query['master'],query.get('kind','all'),
+                                                         query.get('before'),int(raw_limit))
+                else:
+                    if query:
+                        raise ValueError('Invalid query parameters.')
+                    outcome=service.store.collections()
+                self.reply(HTTPStatus.OK,outcome)
+            except HistoryChanged as exc:
+                self.error(HTTPStatus.CONFLICT,str(exc))
+            except InvestigationNotFound as exc:
+                self.error(HTTPStatus.NOT_FOUND,str(exc))
+            except ValueError as exc:
+                self.error(HTTPStatus.BAD_REQUEST,str(exc))
+            except Exception:
+                logging.warning('ARES investigation API request failed.')
+                self.error(HTTPStatus.INTERNAL_SERVER_ERROR,'The local ARES service could not complete the request.')
         elif path.path=='/api/state':
             service=self.server.resolve(session)
             if service is None:
                 self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.')
+                return
+            if self.server.beta and not self.server.allow_read(session,'state'):
+                self.error(HTTPStatus.TOO_MANY_REQUESTS,'Too many panel requests. Try again shortly.')
                 return
             try:
                 after=int(parse_qs(path.query).get('after',['0'])[0])
@@ -228,6 +277,8 @@ class WebHandler(BaseHTTPRequestHandler):
             outcome=self.route(path,payload)
             if outcome:
                 self.reply(HTTPStatus.OK,outcome)
+        except InvestigationNotFound as exc:
+            self.error(HTTPStatus.NOT_FOUND,str(exc))
         except ValueError as exc:
             self.error(HTTPStatus.BAD_REQUEST,str(exc))
         except Exception:
@@ -265,6 +316,9 @@ class WebHandler(BaseHTTPRequestHandler):
         if service is None:
             self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.');return None
         store=service.store
+        if path in ('/api/collections/create','/api/collections/add','/api/collections/remove',
+                    '/api/collections/delete','/api/collections/rename'):
+            return store.collection_action(path.rsplit('/',1)[1],payload)
         if self.server.beta and (path=='/api/holdings' or (path=='/api/check' and payload.get('trace') is True)):
             if not self.server.allow_lookup(self.auth()):
                 self.error(HTTPStatus.TOO_MANY_REQUESTS,'Lookup rate limit reached. Try again shortly.');return None
@@ -293,7 +347,18 @@ class WebHandler(BaseHTTPRequestHandler):
         active=path.endswith('/start')
         if active and (service.offline or not service.rpc.urls):
             raise ValueError('Live RPC is not available. Configure ARES_RPC_URL or HELIUS_API_KEYS.')
-        if not store.toggle(address,active,active_limit=self.server.watch_limit):
+        if self.server.beta:
+            account=self.server.gate.identity(self.auth())
+            if not account:
+                self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.')
+                return None
+            if hasattr(self.server.personal_telegram,'toggle_watch'):
+                changed=self.server.personal_telegram.toggle_watch(account['id'],store,address,active,active_limit=self.server.watch_limit)
+            else:
+                changed=store.toggle(address,active,active_limit=self.server.watch_limit)
+        else:
+            changed=store.toggle(address,active,active_limit=self.server.watch_limit)
+        if not changed:
             self.error(HTTPStatus.NOT_FOUND,'Wallet not on the watchlist.')
             return None
         service.status.pop(address,None)

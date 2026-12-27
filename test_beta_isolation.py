@@ -1,4 +1,3 @@
-from test_registry_helpers import fixture_registry
 import concurrent.futures
 import http.client
 from contextlib import closing
@@ -10,7 +9,8 @@ import unittest
 from ares_web import COOKIE
 from ares_beta import InviteGate,TenantMonitors,BetaServer,BetaRpc
 from test_catfi_regression import MASTER,BUYER,MINT
-from test_exchange_boundary import TEST_EXCHANGE_A
+from test_exchange_boundary import TEST_EXCHANGE_A as BINANCE
+from test_registry_helpers import fixture_registry
 
 INVITE='local-test-invite-code'
 PASSWORD='synthetic-test-password'
@@ -56,7 +56,7 @@ class BetaTests(unittest.TestCase):
     self.assertEqual(self.request('POST','/api/check',{'address':MASTER,'trace':False},c2)[1]['matches'],[])
     self.assertEqual(self.request('POST','/api/wallets/stop',{'address':MASTER},c2)[0],404)
     self.assertEqual(self.request('POST','/api/holdings',{'master':MASTER,'mint':MINT},c2)[0],400)
-    self.assertEqual(self.request('POST','/api/wallets',{'address':TEST_EXCHANGE_A,'label':'exchange'},c2)[0],400)
+    self.assertEqual(self.request('POST','/api/wallets',{'address':BINANCE,'label':'exchange'},c2)[0],400)
     self.assertEqual(self.request('POST','/api/logout',{},c1)[0],200)
     self.assertEqual(self.request('GET','/api/state',cookie=c1)[0],401)
     self.assertEqual(self.request('GET','/api/state',cookie=c2)[0],200)

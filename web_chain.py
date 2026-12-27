@@ -12,6 +12,8 @@ BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 SYSTEM = "11111111111111111111111111111111"
 PUMP = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
 PUMP_SWAP = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+TOKEN_PROGRAMS = {"TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"}
 
 
 def _b58(value):
@@ -141,7 +143,7 @@ def _balance(meta, side, index, mint, owner):
     return (amount, decimals) if amount < 2**64 else None
 
 
-def _trade_delta(meta, keys, token_account, mint, wallet, kind):
+def _trade_delta(meta, keys, token_account, mint, wallet):
     if ("preTokenBalances" not in meta or "postTokenBalances" not in meta
             or keys.count(token_account) != 1 or not valid_address(token_account)):
         return None
@@ -153,10 +155,92 @@ def _trade_delta(meta, keys, token_account, mint, wallet, kind):
     decimals = after[1] if after[1] is not None else before[1]
     if decimals is None or (before[1] is not None and after[1] not in (None, before[1])):
         return None
-    delta = after[0] - before[0]
-    if (kind == "buy" and delta <= 0) or (kind == "sell" and delta >= 0):
+    return after[0] - before[0], decimals
+
+
+
+def _scope_end(instructions, ordinal):
+    is_outer, instruction = instructions[ordinal]
+    height = instruction.get("stackHeight")
+    if not is_outer and type(height) is not int:
+        return ordinal + 1
+    for position in range(ordinal + 1, len(instructions)):
+        outer, nested = instructions[position]
+        depth = nested.get("stackHeight")
+        if outer or (not is_outer and (type(depth) is not int or depth <= height)):
+            return position
+    return len(instructions)
+
+
+def _token_mutation(ix, keys, token, mint):
+    if _pubkey(ix.get("programId", ix.get("programIdIndex")), keys) not in TOKEN_PROGRAMS:
         return None
-    return abs(delta), decimals
+    parsed = ix.get("parsed")
+    if not isinstance(parsed, dict):
+        # Compiled token instructions that touch the traded account are ambiguous.
+        return ("unknown", None) if token in [_pubkey(a, keys) for a in ix.get("accounts") or []] else None
+    fields = parsed.get("info") or {}
+    kind = parsed.get("type")
+    if kind in {"transfer", "transferChecked", "transferCheckedWithFee"}:
+        direction = int(fields.get("destination") == token) - int(fields.get("source") == token)
+        if not direction:
+            return None
+        if fields.get("mint") is not None and fields["mint"] != mint:
+            return "unknown", None
+        raw = fields.get("amount", (fields.get("tokenAmount") or {}).get("amount"))
+        if not isinstance(raw, str) or not raw.isascii() or not raw.isdigit() or len(raw) > 20:
+            return "unknown", None
+        amount = int(raw)
+        if amount >= 2**64:
+            return "unknown", None
+        return "transfer", direction * amount
+    if kind == "closeAccount" and fields.get("account") == token:
+        return "close", 0
+    if kind in {"mintTo", "mintToChecked", "burn", "burnChecked", "syncNative"}:
+        if fields.get("account") == token or fields.get("destination") == token:
+            return "unknown", None
+    return None
+
+
+def _trade_scope_quantity(instructions, keys, ordinal, token, mint, signed_delta, kind,
+                          *, require_scoped=False, allow_close=False):
+    end = _scope_end(instructions, ordinal)
+    transfers = []
+    scoped = []
+    for position, (_, ix) in enumerate(instructions):
+        change = _token_mutation(ix, keys, token, mint)
+        if change is None:
+            continue
+        if change[0] == "close" and allow_close and position >= end:
+            # Successful SPL account closure after the trade contributes no tokens.
+            continue
+        if change[0] != "transfer":
+            return None
+        transfers.append(change[1])
+        if ordinal < position < end:
+            scoped.append(change[1])
+    if require_scoped and not scoped:
+        return None
+    if transfers:
+        # External transfers may occur in the same transaction. Attribute only
+        # movements beneath the actual trade, and reconcile the entire account.
+        if not scoped or sum(transfers) != signed_delta:
+            return None
+        signed_delta = sum(scoped)
+    if (kind == "buy" and signed_delta <= 0) or (kind == "sell" and signed_delta >= 0):
+        return None
+    return abs(signed_delta)
+
+
+def _launch_mint_matches(instructions, keys, ordinal, mint, *, require_initialize=False):
+    verified = set()
+    for _, ix in instructions[ordinal + 1:_scope_end(instructions, ordinal)]:
+        if _pubkey(ix.get("programId", ix.get("programIdIndex")), keys) not in TOKEN_PROGRAMS:
+            continue
+        parsed = ix.get("parsed") or {}
+        if parsed.get("type") in {"initializeMint", "initializeMint2"}:
+            verified.add((parsed.get("info") or {}).get("mint"))
+    return mint in verified if require_initialize else not verified or mint in verified
 
 
 def valid_symbol(symbol):
@@ -199,6 +283,26 @@ def _launch_symbol(payload):
     return values[1] if valid_symbol(values[1]) else None
 
 
+
+def _has_cpi_scope(instructions, ordinal):
+    is_outer, instruction = instructions[ordinal]
+    height = instruction.get("stackHeight")
+    if is_outer or type(height) is not int or height < 2:
+        return False
+    expected = height - 1
+    for outer, candidate in reversed(instructions[:ordinal]):
+        if outer:
+            return expected == 1
+        depth = candidate.get("stackHeight")
+        if type(depth) is not int or depth < 2:
+            return False
+        if depth == expected:
+            expected -= 1
+        elif depth < expected:
+            return False
+    return False
+
+
 def parse_pump(tx):
     context = _context(tx)
     if context is None:
@@ -224,31 +328,54 @@ def parse_pump(tx):
         mint, actor = accounts[mint_idx], accounts[actor_idx]
         pool = accounts[pool_idx] if pool_idx is not None else None
         token = accounts[token_idx] if token_idx is not None else None
-        if not valid_address(mint) or not valid_address(actor) or actor not in signers:
+        if not valid_address(mint) or not valid_address(actor):
+            continue
+        is_cpi_authority = actor not in signers
+        if is_cpi_authority and (kind == "migration" or not _has_cpi_scope(instructions, ordinal)):
             continue
         if pool_idx is not None and not valid_address(pool):
             continue
         if program_idx is not None and accounts[program_idx] != PUMP_SWAP:
             continue
+        if kind == "launch" and not _launch_mint_matches(instructions, keys, ordinal, mint,
+                                                        require_initialize=is_cpi_authority):
+            continue
         symbol = _launch_symbol(payload) if kind == "launch" and program == PUMP else None
-        candidates.append((kind, mint, actor, program, pool, token, ordinal, symbol))
+        candidates.append((kind, mint, actor, program, pool, token, ordinal, symbol, is_cpi_authority))
 
-    counts = Counter(token for _, _, _, _, _, token, _, _ in candidates if token is not None)
+    counts = Counter(token for _, _, _, _, _, token, _, _, _ in candidates if token is not None)
+    overlapping = set()
+    for token, count in counts.items():
+        if count < 2:
+            continue
+        ordinals = sorted(c[6] for c in candidates if c[5] == token)
+        if any(_scope_end(instructions, earlier) > later for earlier, later in zip(ordinals, ordinals[1:])):
+            overlapping.add(token)
     matched = []
-    for kind, mint, actor, program, pool, token, ordinal, symbol in candidates:
+    for kind, mint, actor, program, pool, token, ordinal, symbol, is_cpi_authority in candidates:
         quantity = decimals = None
         if kind in {"buy", "sell"}:
-            if counts[token] != 1:
+            if token in overlapping:
+                # A V3 parent may call PumpSwap; overlapping scopes cannot be counted twice.
                 continue
-            delta = _trade_delta(meta, keys, token, mint, actor, kind)
+            delta = _trade_delta(meta, keys, token, mint, actor)
             if delta is None:
                 continue
-            quantity, decimals = delta
+            signed_delta, decimals = delta
+            token_index = keys.index(token)
+            has_post_balance = any(row.get("accountIndex") == token_index
+                                   for row in meta.get("postTokenBalances") or [])
+            quantity = _trade_scope_quantity(instructions, keys, ordinal, token, mint, signed_delta, kind,
+                                             require_scoped=is_cpi_authority or counts[token]>1,
+                                             allow_close=not has_post_balance)
+            if quantity is None:
+                continue
         matched.append({
             "kind": kind, "mint": mint, "wallet": actor,
             "venue": "pump.fun" if program == PUMP else "PumpSwap",
             "pool": pool, "quantity": quantity, "decimals": decimals,
             "amount_sol": None, "ordinal": ordinal,
             **({"symbol": symbol} if kind == "launch" else {}),
+            **({"actor_authority": "cpi"} if is_cpi_authority else {}),
         })
     return matched

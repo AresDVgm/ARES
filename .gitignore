@@ -24,3 +24,10 @@ venv/
 Thumbs.db
 .idea/
 .vscode/
+
+# Local dependencies and credentials
+vendor/
+*.dpapi
+*.pem
+*.key
+library-materialization/

@@ -78,6 +78,13 @@ class TelegramSubscriptions:
             bot_username=self.username if self.configured else '')
     def newest(self,account):
         return self.tenants.get(account).store.rows('SELECT COALESCE(MAX(id),0) AS n FROM signals')[0]['n']
+    def reset_cursor(self,account,through_id=None):
+        with self.lock:
+            cursor=self.newest(account) if through_id is None else through_id
+            with self.db() as db:
+                db.execute('UPDATE subscriptions SET cursor=MAX(cursor,?),retry_id=NULL,retry_at=0,attempts=0 WHERE account=?',
+                           (cursor,account))
+
     def action(self,account,action,payload):
         with self.lock:
             if action=='disconnect':
@@ -156,12 +163,16 @@ class TelegramSubscriptions:
                 rows=store.rows('SELECT s.*,w.label AS cluster FROM signals s JOIN watches w ON w.address=s.master WHERE s.id=? AND w.active=1',(sub['retry_id'],))
             else:
                 types=json.loads(sub['types'])
-                if not types:return
+                snapshot=store.rows('SELECT COALESCE(MAX(id),0) AS n FROM signals')[0]['n']
                 marks=','.join('?' for _ in types)
-                rows=store.rows('SELECT s.*,w.label AS cluster FROM signals s JOIN watches w ON w.address=s.master WHERE s.id>? AND s.live=1 AND w.active=1 AND s.ts BETWEEN ? AND ? AND s.kind IN ('+marks+") AND NOT (s.kind IN ('buy','sell') AND s.confidence IN ('weak','unknown')) ORDER BY s.id LIMIT 1",(sub['cursor'],now-180,now+180,*types))
+                rows=store.rows('SELECT s.*,w.label AS cluster FROM signals s JOIN watches w ON w.address=s.master WHERE s.id>? AND s.id<=? AND s.live=1 AND w.active=1 AND s.ts BETWEEN ? AND ? AND s.kind IN ('+marks+") AND NOT (s.kind IN ('buy','sell') AND s.confidence IN ('weak','unknown')) ORDER BY s.id LIMIT 1",(sub['cursor'],snapshot,now-180,now+180,*types)) if types else []
             if not rows:
-                if sub['retry_id'] is not None:
-                    with self.db() as db:db.execute('UPDATE subscriptions SET retry_id=NULL,retry_at=0,attempts=0 WHERE account=?',(account,))
+                with self.db() as db:
+                    if sub['retry_id'] is not None:
+                        db.execute('UPDATE subscriptions SET retry_id=NULL,retry_at=0,attempts=0 WHERE account=?',(account,))
+                    else:
+                        # Do not backfill signals seen while a watch was paused or filtered.
+                        db.execute('UPDATE subscriptions SET cursor=MAX(cursor,?) WHERE account=?',(snapshot,account))
                 return
             row=rows[0];types=json.loads(sub['types']);attempts=sub['attempts']+1
             active=bool(store.rows('SELECT 1 FROM watches WHERE address=? AND active=1',(row['master'],)))
