@@ -34,6 +34,24 @@ def _instruction(ix, keys, outer):
     if program == SYSTEM and len(raw) == 12 and raw[:4] == b'\x02\0\0\0' and len(accounts) >= 2:
         parsed = ('transfer', dict(source=accounts[0], destination=accounts[1],
                                   lamports=int.from_bytes(raw[4:], 'little')))
+    elif program == SYSTEM and len(raw) == 52 and raw[:4] == b'\x00\0\0\0' and len(accounts) >= 2:
+        lamports, space = struct.unpack_from('<QQ', raw, 4)
+        parsed = ('createAccount', dict(source=accounts[0], newAccount=accounts[1],
+                        lamports=lamports, space=space, owner=base58(raw[20:])))
+    elif program == SYSTEM and len(raw)>=92 and raw[:4] == b'\x03\0\0\0' and len(accounts)>=2:
+        seed_length = struct.unpack_from('<Q', raw, 36)[0]
+        if seed_length<=32 and len(raw)==92+seed_length:
+            seed=raw[44:44+seed_length].decode('utf-8')
+            lamports,space=struct.unpack_from('<QQ',raw,44+seed_length)
+            parsed=('createAccountWithSeed',dict(source=accounts[0],newAccount=accounts[1],
+                base=base58(raw[4:36]),seed=seed,lamports=lamports,space=space,
+                owner=base58(raw[60+seed_length:])))
+    elif program == SYSTEM and len(raw)>=52 and raw[:4] == b'\x0b\0\0\0' and len(accounts)>=3:
+        lamports,seed_length=struct.unpack_from('<QQ',raw,4)
+        if seed_length<=32 and len(raw)==52+seed_length:
+            parsed=('transferWithSeed',dict(source=accounts[0],sourceBase=accounts[1],destination=accounts[2],
+                lamports=lamports,sourceSeed=raw[20:20+seed_length].decode('utf-8'),
+                sourceOwner=base58(raw[20+seed_length:])))
     elif program in TOKEN_PROGRAMS and raw:
         opcode = raw[0]
         if opcode == 3 and len(raw) == 9 and len(accounts) >= 3:
@@ -43,7 +61,7 @@ def _instruction(ix, keys, outer):
             parsed = ('transferChecked', dict(source=accounts[0], mint=accounts[1], destination=accounts[2],
                           tokenAmount={'amount':str(int.from_bytes(raw[1:9], 'little')), 'decimals':raw[9]}))
         elif opcode == 9 and len(raw) == 1 and len(accounts) >= 3:
-            parsed = ('closeAccount', {'account': accounts[0]})
+            parsed = ('closeAccount', {'account': accounts[0], 'destination':accounts[1], 'owner':accounts[2]})
         elif opcode in (0, 20) and len(raw) in (35, 67, 38, 70) and accounts:
             parsed = ('initializeMint' if opcode == 0 else 'initializeMint2', {'mint': accounts[0]})
         elif opcode in (7, 14) and len(raw) in (9, 10) and len(accounts) >= 3:
@@ -56,8 +74,13 @@ def _instruction(ix, keys, outer):
             parsed = ('transferCheckedWithFee', dict(source=accounts[0], mint=accounts[1],
                           destination=accounts[2],tokenAmount={'amount':str(int.from_bytes(raw[2:10], 'little')),
                           'decimals':raw[10]}))
-        elif opcode in (1, 16, 18, 22) and accounts:
-            parsed = ('initializeAccount', {'account':accounts[0]})
+        elif opcode == 1 and len(raw)==1 and len(accounts)>=3:
+            parsed=('initializeAccount',dict(account=accounts[0],mint=accounts[1],owner=accounts[2]))
+        elif opcode in (16,18) and len(raw)==33 and len(accounts)>=2:
+            parsed=('initializeAccount2' if opcode==16 else 'initializeAccount3',
+                    dict(account=accounts[0],mint=accounts[1],owner=base58(raw[1:])))
+        elif opcode == 22 and accounts:
+            parsed=('initializeImmutableOwner',dict(account=accounts[0]))
         elif opcode in (4, 5, 6, 10, 11, 13) and accounts:
             parsed = ('authorityOrApproval', {'account':accounts[0]})
     if parsed:
@@ -111,7 +134,7 @@ def decode_update(update):
             transaction=dict(signatures=[base58(sig) for sig in signatures],
                 message=dict(accountKeys=[dict(pubkey=key, signer=i<required) for i,key in enumerate(keys)],
                              instructions=outer)),
-            meta=dict(err=None, innerInstructions=inner, preBalances=list(meta.pre_balances),
+            meta=dict(err=None, fee=meta.fee, innerInstructions=inner, preBalances=list(meta.pre_balances),
                 postBalances=list(meta.post_balances), logMessages=list(meta.log_messages),
                 preTokenBalances=_balances(meta.pre_token_balances, keys),
                 postTokenBalances=_balances(meta.post_token_balances, keys)))
@@ -130,9 +153,13 @@ class YellowstoneFeed:
         self.stats = dict(transactions=0, rejected=0, metadata=0, overflow=0, reconnects=0, subscribed=0,address_limit=0)
         self.times = OrderedDict()
         self.pending = OrderedDict()
+        self.pending_lock = threading.Lock()
+        self.flush_thread = None
         self.stream = None
 
     def start(self):
+        self.flush_thread = threading.Thread(target=self._flush_periodically,name='ares-yellowstone-clock',daemon=True)
+        self.flush_thread.start()
         self.thread = threading.Thread(target=self.run, name='ares-yellowstone', daemon=True)
         self.thread.start()
 
@@ -142,6 +169,8 @@ class YellowstoneFeed:
             self.stream.cancel()
         if self.thread is not None:
             self.thread.join(timeout=8)
+        if self.flush_thread is not None:
+            self.flush_thread.join(timeout=2)
 
     def _addresses(self):
         addresses=tuple(dict.fromkeys(self.addresses()))
@@ -163,23 +192,61 @@ class YellowstoneFeed:
             except queue.Empty:
                 pass
             current = self._addresses()
-            if current != previous:
+            if set(current) != set(previous):
                 previous = current
                 self.stats['subscribed'] = len(current)
                 yield subscription(current)
 
     def _deliver(self, signature, tx, received):
         tx = dict(tx, streamReceivedAt=received)
-        if tx['slot'] in self.times:
-            tx['blockTime'] = self.times[tx['slot']]
+        with self.pending_lock:
+            stamp=self.times.get(tx['slot'])
+        if stamp is not None:
+            tx['blockTime']=stamp
         self.dispatch(signature, tx)
 
+    def _flush_periodically(self):
+        # Do not rely on another network update to release a missing block timestamp.
+        while not self.stop_event.wait(.1):
+            try:
+                self._flush(time.time())
+            except Exception:
+                logging.warning('Yellowstone clock dispatch deferred to RPC recovery.')
+
     def _flush(self, cutoff):
-        for slot, bucket in list(self.pending.items()):
-            if slot in self.times or cutoff - bucket[0][2] >= .9:
-                self.pending.pop(slot)
-                for signature, tx, received in sorted(bucket, key=lambda row:row[1]['transactionIndex']):
-                    self._deliver(signature, tx, received)
+        ready=[]
+        with self.pending_lock:
+            for slot,bucket in list(self.pending.items()):
+                if slot in self.times or cutoff-bucket[0][2]>=.9:
+                    ready.extend(self.pending.pop(slot))
+        self._dispatch_ready(sorted(ready,key=lambda row:(row[1]['slot'],row[1]['transactionIndex'])))
+
+    def _dispatch_ready(self, ready):
+        for signature,tx,received in ready:
+            try:
+                self._deliver(signature,tx,received)
+            except Exception:
+                self.stats['rejected']+=1
+                logging.warning('Yellowstone transaction dispatch deferred to RPC recovery.')
+
+    def _remember_time(self, block):
+        with self.pending_lock:
+            self.times[block.slot]=block.block_time.timestamp
+            self.stats['metadata']+=1
+            while len(self.times)>1024:
+                self.times.popitem(last=False)
+
+    def _queue_transaction(self, signature, tx, received, with_meta):
+        ready=[]
+        with self.pending_lock:
+            if tx['slot'] in self.times or not with_meta:
+                ready.append((signature,tx,received))
+            else:
+                self.pending.setdefault(tx['slot'],[]).append((signature,tx,received))
+                if sum(map(len,self.pending.values()))>1024:
+                    self.stats['overflow']+=1
+                    _,ready=self.pending.popitem(last=False)
+        self._dispatch_ready(ready)
 
     def run(self):
         sys.path[:0] = [str(ROOT/'vendor'),str(ROOT/'generated')]
@@ -222,10 +289,7 @@ class YellowstoneFeed:
                     elif kind == 'block_meta':
                         block = update.block_meta
                         if block.HasField('block_time') and block.block_time.timestamp > 0:
-                            self.times[block.slot] = block.block_time.timestamp
-                            self.stats['metadata'] += 1
-                            while len(self.times) > 1024:
-                                self.times.popitem(last=False)
+                            self._remember_time(block)
                     elif kind == 'transaction':
                         decoded = decode_update(update)
                         if decoded is None:
@@ -233,15 +297,7 @@ class YellowstoneFeed:
                         else:
                             signature, tx = decoded
                             self.stats['transactions'] += 1
-                            if tx['slot'] in self.times or not with_meta:
-                                self._deliver(signature, tx, now)
-                            else:
-                                self.pending.setdefault(tx['slot'], []).append((signature, tx, now))
-                                if sum(map(len,self.pending.values())) > 1024:
-                                    self.stats['overflow'] += 1
-                                    _, bucket = self.pending.popitem(last=False)
-                                    for sig, body, stamp in bucket:
-                                        self._deliver(sig, body, stamp)
+                            self._queue_transaction(signature,tx,now,with_meta)
                     self._flush(now)
             except grpc.RpcError as exc:
                 self.status = 'grpc_' + exc.code().name

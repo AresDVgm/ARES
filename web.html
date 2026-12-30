@@ -617,6 +617,8 @@ body[data-workspace-theme] #app{background:#090c0b}
 #app .health-address small{grid-column:1/-1;font-size:10px}
 #app .health-address .mono{overflow:hidden;text-overflow:ellipsis}
 #app .health-note{font-size:11px;color:#aeb9af;line-height:1.5;margin:6px 0}
+#app .history-controls{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+#app .history-controls button{min-height:36px;font-size:12px}
 #app .workgrid{grid-template-columns:minmax(0,1.8fr) minmax(260px,1fr);gap:12px}
 #app .workgrid>.box{align-self:start;padding:14px}
 #app .workgrid .controls{padding:0 0 12px;justify-content:flex-end}
@@ -876,7 +878,28 @@ body[data-workspace-theme] #app .dashboard-log{background:radial-gradient(ellips
 @media(max-width:700px){#app .suite-query,#app .suite-query.history-query,#app .collection-create,#app .collection-add{grid-template-columns:1fr}#app .suite-query input,#app .suite-query select{font-size:16px;min-height:44px}#app .suite-query button,#app .suite-actions button{min-height:44px}#app .suite-address-head,#app .collection-address-row{flex-direction:column}#app .path-leg{grid-template-columns:1fr;gap:4px}#app .path-proof::before,#app .path-proof::after{display:none}#app .path-proof{text-align:left;padding:7px 10px;border-left:1px dashed #829487;margin-left:10px}#app .suite-history-table table{min-width:510px}#app .suite-history-table :is(th,td){white-space:normal}#app .suite-section-head{gap:7px}#app .suite-section-head button{flex-shrink:0}}
 
 
-@media (min-width:1100px) and (min-height:680px) {
+#copy-status {top:0;left:0}
+#app #workspace,#alert-stack {user-select:text;-webkit-user-select:text}
+#app .data-value,#alert-stack .data-value {display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;word-break:break-word;user-select:text;-webkit-user-select:text}
+#app .table .data-value {max-width:36ch;min-width:12ch}
+#app .health-address .data-value,#app .suite-address.data-value {overflow:visible;text-overflow:clip;white-space:normal;overflow-wrap:anywhere}
+#app #workspace :is(button,input,select,textarea),#alert-stack :is(button,input,select,textarea) {user-select:auto;-webkit-user-select:auto}
+#app #workspace:focus {outline:none}
+@media (min-width:1101px) and (min-height:600px) {
+  html:has(#app:not([hidden]) #dashboard-metrics),
+  body:has(#app:not([hidden]) #dashboard-metrics) {
+    height:100dvh;
+    overflow:hidden;
+    overscroll-behavior:none;
+  }
+  #app:not([hidden]):has(#dashboard-metrics) {
+    overflow:hidden;
+    max-height:100dvh;
+  }
+  #app:has(#dashboard-metrics) .rail {
+    min-height:0;
+    overflow-y:auto;
+  }
   #app:has(#dashboard-metrics) {
     height:100dvh;
     min-height:0;
@@ -895,7 +918,9 @@ body[data-workspace-theme] #app .dashboard-log{background:radial-gradient(ellips
     min-height:0;
     max-width:none;
     padding:16px 24px;
-    overflow:auto;
+    margin:0;
+    width:100%;
+    overflow:hidden;
   }
   #app #workspace:has(#dashboard-metrics) > * {min-width:0;margin:0}
   #app #workspace:has(#dashboard-metrics) > .dashboard-controls {
@@ -975,7 +1000,7 @@ body[data-workspace-theme] #app .dashboard-log{background:radial-gradient(ellips
   }
   #app #dashboard-signals .details {overflow:auto;scrollbar-width:thin}
 }
-@media (min-width:1100px) and (min-height:680px) and (max-height:790px) {
+@media (min-width:1101px) and (min-height:600px) and (max-height:790px) {
   #app #workspace:has(#dashboard-metrics) {padding:12px 20px;grid-template-rows:auto auto auto minmax(0,1fr) minmax(0,1fr)}
   #app #workspace:has(#dashboard-metrics) .headline h1 {font-size:25px}
   #app #workspace:has(#dashboard-metrics) .dashboard-controls {padding:10px 12px}
@@ -1033,6 +1058,27 @@ body[data-workspace-theme] #app .dashboard-log{background:radial-gradient(ellips
 @media (max-width:1000px){#app #workspace[data-section=guide] .guide-layout {grid-template-columns:1fr;gap:12px}#app #workspace[data-section=guide] .guide-index {position:static;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}#app #workspace[data-section=guide] .guide-index h2 {grid-column:1/-1}#app #workspace[data-section=guide] .guide-content {max-width:none}}
 @media (max-width:700px){#app #workspace[data-section=guide] .guide-heading {align-items:stretch;flex-direction:column;gap:8px;margin-bottom:12px}#app #workspace[data-section=guide] .guide-heading>button {align-self:flex-start;min-height:44px}#app #workspace[data-section=guide] .guide-index-link {min-height:44px;padding:8px;font-size:11px}#app #workspace[data-section=guide] .guide-section,#app #workspace[data-section=guide] .guide-summary {padding:14px;margin:0;scroll-margin-top:65px}#app #workspace[data-section=guide] .guide-facts {grid-template-columns:1fr 1fr}#app #workspace[data-section=guide] .guide-section h2 {font-size:17px}#app #workspace[data-section=guide] .guide-summary h2 {font-size:18px}#app #workspace[data-section=guide] .guide-actions button {min-height:44px}#app #workspace[data-section=guide] .guide-summary p,#app #workspace[data-section=guide] .guide-section p,#app #workspace[data-section=guide] .guide-definitions dd {font-size:13px}}
 
+
+.settings-grid .settings-data{grid-column:1/-1}
+.data-management{display:grid;gap:12px}
+.data-management-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid rgba(127,127,127,.23)}
+.data-management-row h3{margin:0 0 5px;font-size:1rem}
+.data-management-row p{margin:0;line-height:1.55}
+.data-management-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end;min-width:0}
+.data-management-controls select{max-width:100%;min-width:0}
+@media(max-width:640px){.data-management-row{align-items:flex-start;flex-direction:column;gap:9px}.data-management-controls{width:100%;justify-content:flex-start}.data-management-controls button{min-height:44px}}
+
+#alert-stack{width:min(310px,calc(100vw - 24px));max-height:none;overflow:visible}
+#alert-stack .alert-pop{padding:10px 12px;display:grid;gap:7px;border-color:var(--theme-border,#31412e)}
+#alert-stack .alert-pop h3{margin:0;font-size:13px;font-weight:600;line-height:1.45;overflow-wrap:anywhere}
+#alert-stack .alert-pop p{font-size:11px;line-height:1.4}
+#alert-stack .alert-foot{justify-content:flex-end;gap:7px}
+#alert-stack .alert-foot button{min-height:32px;font-size:11px;padding:4px 10px}
+#alert-stack .alert-head time{font-size:10px;white-space:nowrap;letter-spacing:-.02em}
+#app .activity-live[data-live="true"]{color:var(--accent)}
+#app .activity-live[data-live="true"]::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:6px;vertical-align:1px}
+#app .activity-live{font-size:10px;white-space:nowrap}
+#app .detail-summary{font-weight:600;color:var(--accent);margin:4px 0 7px;overflow-wrap:anywhere}
 </style><!-- Embedded font licenses:
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
@@ -1233,7 +1279,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <button id="layer-burger" class="layer-burger" type="button" aria-label="Open menu" aria-controls="layer-links" aria-expanded="false"><i></i><i></i><i></i></button>
 <a class="logo" href="#front" aria-label="ARES"><img class="brand-mark" src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjgiIGhlaWdodD0iMTI4IiB2aWV3Qm94PSIwIDAgMTI4IDEyOCIgcm9sZT0iaW1nIiBhcmlhLWxhYmVsPSJBUkVTIHJhZGFyIG1hcmsiPjxwYXRoIGQ9Ik0zNyAyMGE1MCA1MCAwIDAgMSA1NCAzTTEwNyA0OGE1MCA1MCAwIDAgMS02NCA2M00yNiA5N2E1MCA1MCAwIDAgMS00LTU1IiBmaWxsPSJub25lIiBzdHJva2U9IiM1ZGZmMDAiIHN0cm9rZS13aWR0aD0iMi42IiBvcGFjaXR5PSIuNDIiLz48cGF0aCBmaWxsPSJub25lIiBzdHJva2U9IiM1ZGZmMDAiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiBkPSJNMzIgOTIgNjIgMzJsMzAgNjBNNDQgNjlsNTYtMjAiLz48Y2lyY2xlIGN4PSIxMDIiIGN5PSI0OCIgcj0iNyIgZmlsbD0iIzVkZmYwMCIvPjwvc3ZnPg==" width="30" height="30" alt=""><svg class="top-wordmark landing-wordmark" role="img" aria-label="ARES" focusable="false" viewBox="144 512 968 210" fill="currentColor"><path d="M144 722 258 512H320L420 722H363L346 686H249L277 640H325L288 562L201 722Z"/><path fill-rule="evenodd" d="M424 512H603Q610 512 620 522L635 538Q640 544 640 550V615Q640 622 631 631L613 649Q609 653 599 653H583L648 722H578L519 653H473V722H424ZM473 559V607H584Q589 607 589 602V564Q589 559 584 559Z"/><path d="M662 512H870L834 559H711V592H857L821 639H711V674H870L834 722H662Z"/><path d="M922 512H1112L1070 568H876ZM921 591H1110L1068 645H876ZM918 668H1110L1069 722H873Z"/></svg></a>
 <nav class="layer-links" id="layer-links" aria-label="Primary">
-<a href="#front" data-t="layerHome"></a>
 
 <a id="docs-link" href="#docs" data-t="documentation"></a>
 <a id="beta-link" href="#docs-en-beta">Beta</a>
@@ -1270,7 +1315,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <h3>What a cluster represents</h3><p>A cluster is a bounded working set of addresses and observed funding links, rooted at a public address you select. A funding link is evidence of a transfer, not proof of common ownership. A single transfer is weak evidence. Repeated supporting transfers to an address can corroborate a link, but cannot eliminate unrelated explanations.</p>
 <h3>Coverage</h3><p>ARES follows supported pump.fun program instructions and, after a verified migration for the same mint, supported PumpSwap trades. It is not a scanner for every Solana token, decentralised exchange or private transaction.</p></section>
 <section class="docs-section" id="docs-en-use-cases" aria-labelledby="docs-en-use-cases-label"><h2 id="docs-en-use-cases-label">Signals and evidence</h2>
-<h3>SOL funding</h3><p>ARES records SOL movements from watched addresses into the linked network. Rapid distributions may involve multiple recipients in a short period. Sequential funding follows supported chains of transfers over time; the label describes the observed pattern, not a finding of coordination. A single transfer remains visible without automatically becoming a distribution signal.</p>
+<h3>SOL funding</h3><p>ARES records confirmed SOL movements from watched addresses. Distribution and accumulation signals describe outgoing and incoming funding flows. ARES separates established paths from unclassified addresses, retains observed evidence outside the active graph and does not infer a shared operator from a transfer.</p>
 <h3>Token launch</h3><p>A supported, successful pump.fun creation transaction identifies the full mint and creator. A ticker or token name is never used to establish identity. The launch signal links to the source transaction.</p>
 <h3>First observed linked buy</h3><p>ARES looks for a successful, supported purchase of that same mint by a different linked address after the launch. The purchase must be supported by the relevant instruction and matching token balance direction. A token transfer alone is not a purchase. It is the first purchase observed inside the tracked network, not the first trade across all markets.</p>
 <h3>Timing and confidence</h3><p>The transaction signature identifies the source. Slot and block-wide transaction index determine order when available; ARES does not infer a same-slot order from arrival time. Confirmed observations remain provisional until finality. Weak, corroborated, seed/master and unknown confidence describe the funding evidence, not the probability of fraud. Inspect supporting signatures and evidence counts where available.</p></section>
@@ -1339,6 +1384,7 @@ const messages={
  signIn:['Sign in','Войти'],loginNote:['Existing accounts can sign in.','Войдите в существующий аккаунт.'],
  launchDemo:['Open demo dashboard','Открыть демо-панель'],logout:['Sign out','На главную'],
  previewOnly:['Demo data · no live monitoring','Демо-данные · без живого мониторинга'],
+ accumulation:['SOL accumulation','SOL accumulation'],accumulationReason:['Confirmed SOL received from multiple distinct addresses. A funding path does not prove common ownership.','Confirmed SOL received from multiple distinct addresses.'],
  distribution:['SOL distribution','Распределение SOL'],confidence:['Connection evidence','Основания связи'],
  weak:['Possible funding link','Возможная связь по финансированию'],corroborated:['Multiple funding records','Несколько подтверждающих записей'],master:['Master wallet','Мастер-кошелёк'],unknown:['Evidence not available','Нет данных об основаниях связи'],
  transferCount:['Transfers','Переводов'],recipientCount:['Recipients','Получателей'],evidenceCount:['Evidence records','Записей в подтверждение'],
@@ -1359,16 +1405,16 @@ function select(options,current,callback,label){const node=make('select');node.s
 function cut(v){return v&&v.length>16?v.slice(0,7)+'…'+v.slice(-5):v||'–';}
 function fmt(v){if(v==null||v==='')return '–';const n=typeof v==='string'&&!/^\d+$/.test(v)?Date.parse(v):Number(v);const ms=n<1e12?n*1000:n;if(!Number.isFinite(ms))return String(v);try{return new Date(ms).toISOString().slice(0,19).replace('T',' ');}catch{return String(v);}}
 const pad=(box)=>make('section',null,box?'box pad':'box');
-const storageKind=['distribution','launch','buy','sell','sol'];
+const storageKind=['distribution','accumulation','launch','buy','sell','sol'];
 function knownConfidence(item){return ['weak','corroborated','master'].includes(item.confidence)?item.confidence:'unknown';}
 function eventLabel(e){if(e.kind==='sol'&&e.flow_role==='inbound')return 'Incoming SOL';if(e.kind==='sol'&&e.flow_role==='return')return 'Return transfer';if(e.kind==='sol'&&e.flow_role==='outbound_unlinked')return 'Outgoing SOL (unlinked)';if(e.kind==='distribution'&&e.distribution_mode==='sequential')return tr('Sequential SOL funding','Последовательное финансирование SOL');const cex=e.destination_exchange||e.wallet_exchange;if(e.kind==='sol'&&cex)return 'CEX · '+cex.exchange;return ['buy','sell'].includes(e.kind)&&['weak','unknown'].includes(knownConfidence(e))?t(e.kind==='buy'?'uncertainBuy':'uncertainSell'):t(e.kind);}
-function pill(k,e){return make('span',e?eventLabel(e):t(k), 'tag '+(storageKind.includes(k)?k:'')+(k==='distribution'?' sol':''));}
+function pill(k,e){const label=e?eventLabel(e):t(k);return make('span',label+(e&&(e.historical===true||e.historical===1)?' · History':''), 'tag '+(storageKind.includes(k)?k:'')+(k==='distribution'?' sol':''));}
 function connectionCell(row){const box=make('div',t(knownConfidence(row)));const n=row.evidence_count;if(Number.isInteger(n)&&n>=0)box.append(make('small',' · '+t('evidenceCount')+': '+n,'muted'));return box;}
 function evidenceCell(row){const box=make('div');const entries=[row.signature,...(Array.isArray(row.evidence)?row.evidence:[]),...(Array.isArray(row.evidence_signatures)?row.evidence_signatures:[]),...(Array.isArray(row.signatures)?row.signatures:[])];const sigs=[...new Set(entries.map(x=>typeof x==='string'?x:x?.signature).filter(Boolean))].slice(0,20);if(!sigs.length)box.textContent='–';for(const sig of sigs){const line=make('div');line.append(link(sig));box.append(line);}return box;}
 function watchStatus(w){const m={catching_up:'backlog',history_gap:'gap',missing_transaction:'backlog',gap:'gap',offline:'disabled',paused:'stop',running:'connected',starting:'connecting',needs_rpc:'disabled',rpc_error:'degraded',data_error:'degraded',error:'degraded'};return w.status?t(m[w.status]||w.status):(w.active?t('connected'):t('stop'));}
 function deliveryText(key){const statuses={off:['Off','Выключено'],filtered:['Weak link: panel only','Слабая связь: только в панели'],pending:['Queued','В очереди'],sending:['Sending','Отправляется'],sent:['Sent','Доставлено в API Telegram'],unknown:['Unconfirmed','Доставка не подтверждена'],failed:['Failed','Не отправлено']};return statuses[key]?tr(...statuses[key]):key;}
 function streamText(){const s=snapshot.stream_status;const names={off:'disabled',configured:'connecting',connecting:'connecting',connected:'connected',reconnecting:'degraded',invalid_url:'degraded',missing_dependency:'degraded',waiting_for_wallets:'disabled'};return names[s]?t('stream')+': '+t(names[s]):'';}
-function link(sig){if(typeof sig!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(sig))return make('span',sig||'–','mono');const el=make('a',cut(sig),'mono');el.href='https://explorer.solana.com/tx/'+sig;el.title=sig;el.target='_blank';el.rel='noopener noreferrer';return el;}
+function link(sig){if(typeof sig!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{64,100}$/.test(sig))return make('span',sig||'–','mono');const el=make('a',sig,'mono data-value');el.draggable=false;el.href='https://explorer.solana.com/tx/'+sig;el.title=sig;el.target='_blank';el.rel='noopener noreferrer';return el;}
 function status(msg){const current=q('#connection');if(current)current.textContent=[t(msg),streamText()].filter(Boolean).join(' · ');}
 function localize(){document.documentElement.lang=lang;document.querySelectorAll('[data-t]').forEach(n=>{const key={email:'username',demo:'waiting',lead:'lead'}[n.dataset.t]||n.dataset.t;const radar={
 graphIllustration:tr('Illustrative network (not live data)','Иллюстрация сети (не данные в реальном времени)'),layerHome:tr('Overview','Главная'),layerRadar:tr('Wallet radar','Радар кошельков'),
@@ -1390,60 +1436,59 @@ function makeDock(){const dock=q('#mobile-dock');const svgNS='http://www.w3.org/
 function nav(){makeDock();const rail=q('#nav');rail.replaceChildren();for(const name of workspaceNav){if(['overview','investigation','collections'].includes(name)){rail.append(make('small',({overview:'Monitor',investigation:'Investigate',collections:'Workspace'})[name],'nav-group'));}const b=button('',()=>go(name));const paths={tokens:'M12 3l8 5v8l-8 5-8-5V8z M4 8l8 5 8-5 M12 13v8',graph:'M4 5h4v4H4z M16 3h4v4h-4z M16 17h4v4h-4z M8 7l8-2 M8 8l8 11',logs:'M5 4h14v16H5z M8 8h8 M8 12h8 M8 16h5',settings:'M4 7h16 M4 17h16 M9 4v6 M15 14v6'};const icon=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(icon.namespaceURI,'path');icon.setAttribute('viewBox','0 0 24 24');icon.setAttribute('class','navicon');icon.setAttribute('aria-hidden','true');p.setAttribute('d',dockIcons[name]||paths[name]||'M4 12h16');icon.append(p);b.append(icon,make('span',navLabel(name)));if(navSection()===name)b.setAttribute('aria-current','page');rail.append(b);}const menu=q('#mobile-nav');menu.replaceChildren(...workspaceNav.map(n=>{const op=make('option',navLabel(n));op.value=n;return op;}));menu.value=navSection();menu.onchange=()=>go(menu.value);q('#crumb').textContent=navLabel(section);}
 function go(name){section=name;render();main.focus({preventScroll:true});window.scrollTo(0,0);}
 function tokenUnits(quantity,decimals){if(quantity==null)return null;const raw=String(quantity);if(!/^\d+$/.test(raw)||!Number.isInteger(decimals)||decimals<0||decimals>255)return raw;if(!decimals)return raw;const padded=raw.padStart(decimals+1,'0'),fraction=padded.slice(-decimals).replace(/0+$/,'');return padded.slice(0,-decimals)+(fraction?'.'+fraction:'');}
-function amount(e){const value=e.kind==='distribution'?(e.total_sol??e.amount_sol):e.amount_sol;return value!=null?String(value)+' SOL':e.mint?cut(e.mint):'–';}
+function amount(e){const value=['distribution','accumulation'].includes(e.kind)?(e.total_sol??e.amount_sol):e.amount_sol;return value!=null?String(value)+' SOL':e.mint?cut(e.mint):'–';}
 function copyContract(mint){const wrap=make('div',null,'mint-block'), input=make('input'), copy=button(t('copyContract'),async()=>{try{await navigator.clipboard.writeText(mint);copy.textContent=t('copied');copyStatus.textContent=t('copied');}catch{input.focus();input.select();try{if(document.execCommand('copy')){copy.textContent=t('copied');copyStatus.textContent=t('copied');return;}}catch{}copyStatus.textContent=t('copyManual');}});input.readOnly=true;input.value=mint;input.className='mono mint-address';input.setAttribute('aria-label',t('contract'));wrap.append(make('small',t('contract')),input,copy);return wrap;}
-function eventInfo(e,withHoldings=false){const wrap=make('div'), label=make('p',null,'alert-head');label.append(pill(e.kind,e),make('time',validTimeLabel(eventTime(e))+' UTC','mono muted'));wrap.append(label,make('h3',e.cluster||cut(e.master)),make('p',t(e.kind==='distribution'?'distributionReason':(['buy','sell'].includes(e.kind)&&['weak','unknown'].includes(knownConfidence(e)))?(knownConfidence(e)==='weak'?'weakTrade':'unknownTrade'):{buy:'reasonBuy',sell:'reasonSell',sol:'reasonSol',launch:'reasonLaunch'}[e.kind]),'muted'));if(e.kind==='sol'&&e.flow_role==='inbound')wrap.append(make('p','The sender is not established as a cluster member.','muted'));if(e.kind==='sol'&&e.flow_role==='outbound_unlinked')wrap.append(make('p','Recipient is not established as a cluster member.','muted'));const pairs=[['Chain time (UTC)',validTimeLabel(eventTime(e))],['Detected (UTC)',validTimeLabel(detectionTime(e))],['Detection delay (s)',detectionDelay(e)??'Unknown'],[e.kind==='sol'||e.kind==='distribution'?'Sender':t('address'),e.wallet],[t('to'),e.to],['Flow',flowLabel(e)],[tr('Exchange','Биржа'),(e.destination_exchange||e.wallet_exchange)?.exchange],[t('venue'),e.venue],[t('amount'),amount(e)==='–'||e.amount_sol==null&&e.total_sol==null?null:amount(e)],[t('transferCount'),e.kind==='distribution'?e.transfer_count:null],[t('recipientCount'),e.kind==='distribution'?e.recipient_count:null],[tr('Funding window (s)','Окно финансирования (с)'),e.distribution_window_sec],[tr('Funding span (s)','Длительность переводов (с)'),e.funding_span_sec],[t('qty'),tokenUnits(e.quantity,e.decimals)],[t('telegram'),deliveryText(e.telegram)]];
+function eventInfo(e,withHoldings=false){const wrap=make('div'), label=make('p',null,'alert-head');label.append(pill(e.kind,e),make('time',validTimeLabel(eventTime(e))+' UTC','mono muted'));wrap.append(label,make('h3',e.cluster||cut(e.master)));if(withHoldings){const parts=[e.amount_sol!=null||e.total_sol!=null?amount(e):null,e.kind==='distribution'&&e.recipient_count!=null?e.recipient_count+' recipients':null,e.kind==='accumulation'&&e.sender_count!=null?e.sender_count+' senders':null].filter(Boolean);if(parts.length)wrap.append(make('p',parts.join(' | '),'detail-summary'));}wrap.append(make('p',t(e.kind==='distribution'?'distributionReason':e.kind==='accumulation'?'accumulationReason':(['buy','sell'].includes(e.kind)&&['weak','unknown'].includes(knownConfidence(e)))?(knownConfidence(e)==='weak'?'weakTrade':'unknownTrade'):{buy:'reasonBuy',sell:'reasonSell',sol:'reasonSol',launch:'reasonLaunch'}[e.kind]),'muted'));if(e.kind==='sol'&&e.flow_role==='inbound')wrap.append(make('p','The sender is not established as a cluster member.','muted'));if(e.kind==='sol'&&e.flow_role==='outbound_unlinked')wrap.append(make('p','Recipient is not established as a cluster member.','muted'));const pairs=[['Chain time (UTC)',validTimeLabel(eventTime(e))],['Detected (UTC)',validTimeLabel(detectionTime(e))],['Detection delay (s)',detectionDelay(e)??'Unknown'],[e.kind==='accumulation'?'Receiver':e.kind==='sol'||e.kind==='distribution'?'Sender':t('address'),e.wallet],[t('to'),e.to],['Flow',flowLabel(e)],[tr('Exchange','Биржа'),(e.destination_exchange||e.wallet_exchange)?.exchange],[t('venue'),e.venue],[e.amount_semantics==='direct_ingress_gross'?'Gross observed receipts':e.amount_semantics==='direct_outflow_gross'?'Gross observed outflow':t('amount'),amount(e)==='–'||e.amount_sol==null&&e.total_sol==null?null:amount(e)],['Observed net inflow (SOL)',e.net_amount_sol],[t('transferCount'),['distribution','accumulation'].includes(e.kind)?e.transfer_count:null],[t('recipientCount'),e.kind==='distribution'?e.recipient_count:null],['Distinct senders',e.kind==='accumulation'?e.sender_count:null],['Established-path volume (SOL)',e.linked_amount_sol],['Unclassified-path volume (SOL)',e.unlinked_amount_sol],['Established-path addresses',e.linked_count],['Unclassified addresses',e.unknown_count],[tr('Funding window (s)','Окно финансирования (с)'),e.distribution_window_sec],[tr('Funding span (s)','Длительность переводов (с)'),e.funding_span_sec],[t('qty'),tokenUnits(e.quantity,e.decimals)],[t('telegram'),deliveryText(e.telegram)]];
 for(const [k,v] of pairs)if(v!=null&&v!=='')wrap.append(make('p',k+': '+String(v),'muted'));
-if(e.mint)wrap.append(copyContract(e.mint));else if(e.kind==='sol')wrap.append(make('small',t('noMint')));
-if(e.kind==='distribution'||e.confidence!=null||['buy','sell'].includes(e.kind)){wrap.append(make('p',t('confidence')+': ','muted'),connectionCell(e));}const evidence=evidenceCell(e);if(evidence.textContent!=='–'){wrap.append(make('p',t('evidence')+': ','muted'),evidence);}
+if(e.net_amount_sol!=null)wrap.append(make('p','Net inflow uses observed transfers in this window. It does not account for unobserved activity or fees and is not unique capital.','muted'));if(e.mint)wrap.append(copyContract(e.mint));else if(e.kind==='sol')wrap.append(make('small',t('noMint')));
+if(['distribution','accumulation'].includes(e.kind)||e.confidence!=null||['buy','sell'].includes(e.kind)){wrap.append(make('p',t('confidence')+': ','muted'),connectionCell(e));}const evidence=evidenceCell(e);if(evidence.textContent!=='–'){wrap.append(make('p',t('evidence')+': ','muted'),evidence);}
 if(withHoldings&&e.mint&&e.master){const response=make('p',null,'muted');response.setAttribute('role','status');const b=button(t('showHoldings'),async()=>{b.disabled=true;const gate=epoch;try{holding=await api('/api/holdings',{master:e.master,mint:e.mint});if(gate===epoch)response.textContent=(holding.pct==null?'–':holding.pct+'%')+' · '+t('checked')+': '+holding.checked+'/'+holding.total+' · '+t(holding.complete?'complete':'partial');}catch(err){response.textContent=err.message;}finally{b.disabled=false;}});wrap.append(b,response);}return wrap;}
-function showEvent(id,redirect=false){selected=id;if(redirect)section='overview';if(section==='overview'&&q('#dashboard-signals'))renderDashboardSignals();else render();const pane=q('#event-detail');if(pane){pane.focus();pane.scrollIntoView({block:'nearest'});}}
-function eventTable(){const box=pad(true), controls=make('div',null,'controls');controls.append(select([['',tr('All','Все')],...storageKind.map(k=>[k,t(k)])],filter,v=>{filter=v;if(section==='overview'&&q('#dashboard-signals'))renderDashboardSignals();else render();},t('event')));const list=snapshot.events.filter(e=>!filter||e.kind===filter).sort(sortEvents);box.append(make('h2',t('events')),controls,table(['Chain time (UTC)','event','cluster','amount','open'],list.map(e=>[make('span',validTimeLabel(eventTime(e)),'event-time'),pill(e.kind,e),e.cluster||cut(e.master),amount(e),button(t('open'),()=>showEvent(e.id))])));box.querySelector('table').classList.add('event-table');if(list.length)Array.from(box.querySelectorAll('tbody tr')).forEach((row,i)=>row.dataset.selected=String(list[i]?.id===selected));const wrap=make('div',null,'workgrid'), detail=pad(true);detail.classList.add('details');detail.id='event-detail';detail.tabIndex=-1;detail.append(make('h2',t('open')));const e=snapshot.events.find(e=>e.id===selected);if(e)detail.append(eventInfo(e,true));else detail.append(make('p',tr('Select a signal.','Выберите сигнал.'),'muted'));wrap.append(box,detail);return wrap;}
+function showEvent(id,redirect=false){selected=id;if(redirect){section='overview';filter='';}if(section==='overview'&&q('#dashboard-signals'))renderDashboardSignals();else render();const pane=q('#event-detail');if(pane){pane.focus();pane.scrollIntoView({block:'nearest'});}}
+function eventTable(){const box=pad(true), controls=make('div',null,'controls');controls.append(select([['',tr('All','Все')],...storageKind.map(k=>[k,t(k)])],filter,v=>{filter=v;if(section==='overview'&&q('#dashboard-signals'))renderDashboardSignals();else render();},t('event')));const list=snapshot.events.filter(e=>!filter||e.kind===filter).sort(sortEvents),detailEvent=list.find(e=>e.id===selected)||(list[0]||null);box.append(make('h2',t('events')),controls,table(['Chain time (UTC)','event','cluster','amount','open'],list.map(e=>[make('span',validTimeLabel(eventTime(e)),'event-time'),pill(e.kind,e),e.cluster||cut(e.master),amount(e),button(t('open'),()=>showEvent(e.id))])));box.querySelector('table').classList.add('event-table');if(list.length)Array.from(box.querySelectorAll('tbody tr')).forEach((row,i)=>row.dataset.selected=String(list[i]?.id===detailEvent?.id));const wrap=make('div',null,'workgrid'), detail=pad(true);detail.classList.add('details');detail.id='event-detail';detail.tabIndex=-1;detail.append(make('h2',t('open')));if(detailEvent)detail.append(eventInfo(detailEvent,true));else detail.append(make('p','No signals yet. Start monitoring to see details.','muted'));wrap.append(box,detail);return wrap;}
 function timestampMs(raw){if(raw==null||raw==='')return NaN;const n=typeof raw==='string'&&!/^\d+$/.test(raw)?Date.parse(raw):Number(raw);if(!Number.isFinite(n)||n<=0)return NaN;return n<1e12?n*1000:n;}
 function eventTime(e){return timestampMs(e.ts);}
 function detectionTime(e){return timestampMs(e.detected_at);}
 function validTimeLabel(ms){return Number.isFinite(ms)?fmt(ms):'Unknown';}
 function detectionDelay(e){const elapsed=detectionTime(e)-eventTime(e);return Number.isFinite(elapsed)&&elapsed>=0?Math.round(elapsed/1000):null;}
 function sortEvents(a,b){return (eventTime(b)||-Infinity)-(eventTime(a)||-Infinity)||b.id-a.id;}
-function flowLabel(e){return {inbound:'Incoming from unclassified address',return:'Return to known address',transfer:'SOL transfer',exchange_boundary:'Exchange boundary',outbound_unlinked:'Outgoing to unlinked address'}[e.flow_role]||null;}
+function flowLabel(e){return {inbound:'Incoming from unclassified address',return:'Return to known address',transfer:'SOL transfer',exchange_boundary:'Exchange boundary',outbound_unlinked:'Outgoing to unlinked address',accumulation:'Incoming accumulation',service_boundary:'Service boundary'}[e.flow_role]||null;}
 function chart(){
- const area=make('div'),now=Date.now(),windowStart=now-86400000;
- const categories=[['sol','SOL transfers','#b4c5b7'],['distribution','Distributions','#88b085'],['launch','Launches','var(--accent)'],['buy','Buys','#deffbf'],['sell','Sells','#e6b37a']];
- const counts=Object.fromEntries(categories.map(([k])=>[k,0])),buckets=Array.from({length:12},()=>Object.fromEntries(categories.map(([k])=>[k,0])));
- const recent=snapshot.events.filter(e=>{const time=eventTime(e);return time>=windowStart&&time<=now;});
- let liveCount=0,historyCount=0,unknownCount=0;
- for(const e of recent){if(e.live===true||e.live===1)liveCount++;else if(e.live===false||e.live===0)historyCount++;else unknownCount++;if(Object.hasOwn(counts,e.kind)){counts[e.kind]++;const col=Math.min(11,Math.floor((eventTime(e)-windowStart)/7200000));buckets[col][e.kind]++;}}
- const latest=snapshot.events.filter(e=>Number.isFinite(eventTime(e))).sort(sortEvents)[0],lastTime=latest?validTimeLabel(eventTime(latest)):'Not observed',lastDetected=Math.max(-Infinity,...snapshot.events.map(detectionTime).filter(Number.isFinite)),latestDelay=latest?detectionDelay(latest):null;
- const box=pad(true),head=make('div',null,'dash-chart-header');head.append(make('h2','Network activity'),make('small','24h · loaded records'));box.append(head);
- const number=make('p',recent.length,'dash-chart-count');number.append(make('small','observed events'));box.append(number);
- const summary=make('dl',null,'activity-summary');
- for(const [label,value,isTime] of [['Loaded in 24h',recent.length,false],['Live records',liveCount,false],['Historical records',historyCount,false],['Latest observed (UTC)',lastTime,true],['Last detected (UTC)',validTimeLabel(lastDetected),true],['Latest event delay (s)',latestDelay??'Unknown',false]]){const cell=make('div');cell.append(make('dt',label),make('dd',value,isTime?'activity-time':null));summary.append(cell);}
- const legend=make('div',null,'activity-legend');for(const [k,label,color] of categories){const cell=make('div'),swatch=make('i');swatch.style.backgroundColor=color;swatch.setAttribute('aria-hidden','true');cell.append(swatch,make('span',label),make('strong',counts[k]));legend.append(cell);}
- const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 720 152');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','activity-chart');svg.setAttribute('role','img');svg.setAttribute('aria-label','Observed events per two-hour interval, last 24 hours');
+ const activity=snapshot.live_activity,hasActivity=Array.isArray(activity?.buckets)&&activity.buckets.length===15;
+ const categories=[['sol','SOL transfers','#b4c5b7'],['distribution','Distributions','#88b085'],['accumulation','Accumulations','#afbef5'],['launch','Launches','var(--accent)'],['buy','Buys','#deffbf'],['sell','Sells','#e6b37a']];
+ const buckets=hasActivity?activity.buckets:Array.from({length:15},()=>({}));
+ const counts=Object.fromEntries(categories.map(([k])=>[k,buckets.reduce((sum,b)=>sum+(Number(b[k])||0),0)]));
+ const total=Object.values(counts).reduce((a,v)=>a+v,0),active=snapshot.watches.some(w=>w.active);
+ const box=pad(true),head=make('div',null,'dash-chart-header'),statusLabel=make('small',!hasActivity?'Waiting for data':connection==='disconnected'?'Connection lost':active?'Live | last 5 min':'Monitoring paused','activity-live');
+ statusLabel.dataset.live=String(hasActivity&&active&&connection==='connected');head.append(make('h2','Network activity'),statusLabel);box.append(head);
+ const number=make('p',hasActivity?total:'-','dash-chart-count');number.append(make('small','live events'));box.append(number);
+ const legend=make('div',null,'activity-legend');for(const [k,label,color] of categories){const cell=make('div'),swatch=make('i');swatch.style.backgroundColor=color;swatch.setAttribute('aria-hidden','true');cell.append(swatch,make('span',label),make('strong',hasActivity?counts[k]:'-'));legend.append(cell);}
+ const ns='http://www.w3.org/2000/svg',svg=document.createElementNS(ns,'svg');svg.setAttribute('viewBox','0 0 720 152');svg.setAttribute('preserveAspectRatio','none');svg.setAttribute('class','activity-chart');svg.setAttribute('role','img');svg.setAttribute('aria-label','Live detections for active watch, 20-second intervals over five minutes');
  const symbol=(tag,attrs)=>{const node=document.createElementNS(ns,tag);for(const [key,val] of Object.entries(attrs))node.setAttribute(key,val);return node;};
- const totals=buckets.map(b=>Object.values(b).reduce((a,v)=>a+v,0)),launches=buckets.map(b=>b.launch+b.buy),max=Math.max(1,...totals),x=i=>28+i*61,y=v=>132-v/max*116;
+ const totals=buckets.map(b=>Object.values(b).reduce((a,v)=>a+(Number(v)||0),0)),launches=buckets.map(b=>(b.launch||0)+(b.buy||0)),max=Math.max(1,...totals),x=i=>28+i*671/14,y=v=>132-v/max*116;
  for(const line of [16,45,74,103,132])svg.append(symbol('line',{x1:28,x2:699,y1:line,y2:line,stroke:'#58615b','stroke-opacity':'.45','stroke-dasharray':'3 5'}));
- for(let i=0;i<12;i++)svg.append(symbol('line',{x1:x(i),x2:x(i),y1:16,y2:132,stroke:'#4a534c','stroke-opacity':'.28','stroke-dasharray':'3 6'}));
- const defs=symbol('defs',{}),gradient=symbol('linearGradient',{id:'activity-fill',x1:'0',x2:'0',y1:'0',y2:'1'});gradient.append(symbol('stop',{offset:'0','stop-color':'var(--accent)','stop-opacity':'.20'}),symbol('stop',{offset:'1','stop-color':'var(--accent)','stop-opacity':'0'}));defs.append(gradient);svg.append(defs);
+ for(let i=0;i<15;i++)svg.append(symbol('line',{x1:x(i),x2:x(i),y1:16,y2:132,stroke:'#4a534c','stroke-opacity':'.28','stroke-dasharray':'3 6'}));
  const linePath=series=>series.map((n,i)=>(i?'L':'M')+x(i)+' '+y(n)).join(' ');
- if(recent.length){svg.append(symbol('path',{d:linePath(totals)+' L699 132 L28 132 Z',fill:'url(#activity-fill)'}),symbol('path',{d:linePath(totals),fill:'none',stroke:'var(--accent)','stroke-width':'2.6','stroke-linejoin':'round','stroke-linecap':'round'}),symbol('path',{d:linePath(launches),fill:'none',stroke:'#c7d7c6','stroke-width':'1.4','stroke-dasharray':'5 3','stroke-linejoin':'round'}));for(let i=0;i<12;i++){const point=symbol('circle',{cx:x(i),cy:y(totals[i]),r:totals[i]?3:2,fill:'var(--accent)'}),tip=symbol('title',{});tip.textContent=totals[i]+' observed events; '+launches[i]+' launches / buys';point.append(tip);svg.append(point);}}
- else{const empty=symbol('text',{x:360,y:78,fill:'#b7c1b9','font-size':'16','text-anchor':'middle'});empty.textContent='No loaded events in this period';svg.append(empty);}
+ if(hasActivity){svg.append(symbol('path',{d:linePath(totals),fill:'none',stroke:'var(--accent)','stroke-width':'2.6','stroke-linejoin':'round','stroke-linecap':'round'}),symbol('path',{d:linePath(launches),fill:'none',stroke:'#c7d7c6','stroke-width':'1.4','stroke-dasharray':'5 3','stroke-linejoin':'round'}));for(let i=0;i<15;i++){const point=symbol('circle',{cx:x(i),cy:y(totals[i]),r:i===14?4:totals[i]?3:2,fill:'var(--accent)'}),tip=symbol('title',{});tip.textContent=totals[i]+' live events; '+launches[i]+' launches / buys';point.append(tip);svg.append(point);}}
+ else{const empty=symbol('text',{x:360,y:78,fill:'#b7c1b9','font-size':'16','text-anchor':'middle'});empty.textContent='Awaiting live activity';svg.append(empty);}
  for(const [label,yy] of [[max,16],[0,132]]){const axisLabel=symbol('text',{x:23,y:yy+4,'text-anchor':'end',fill:'#b8c2bb','font-size':'11'});axisLabel.textContent=label;svg.append(axisLabel);}
- const axis=make('div',null,'activity-axis');for(const text of ['24h ago','18h','12h','6h','Now'])axis.append(make('span',text));
- area.append(svg,axis,legend,summary,make('p','Loaded records only (max 500), not chain-wide. Dashed line: launches and buys.'+(unknownCount?' Live/history unspecified: '+unknownCount+'.':''),'activity-note'));box.append(area);return box;
+ const axis=make('div',null,'activity-axis');for(const text of ['5m ago','4m','3m','2m','1m','Now'])axis.append(make('span',text));
+ const summary=make('dl',null,'activity-summary'),latest=snapshot.events.filter(e=>Number.isFinite(eventTime(e))).sort(sortEvents)[0],lastDetected=Math.max(-Infinity,...snapshot.events.map(detectionTime).filter(Number.isFinite));
+ for(const [label,value,isTime] of [['Latest observed (UTC)',latest?validTimeLabel(eventTime(latest)):'Unknown',true],['Last detected (UTC)',validTimeLabel(lastDetected),true],['Latest event delay (s)',latest?detectionDelay(latest)??'Unknown':'Unknown',false]]){const cell=make('div');cell.append(make('dt',label),make('dd',value,isTime?'activity-time':null));summary.append(cell);}
+ box.append(svg,axis,legend,summary,make('p','Active watch only. By detection time; historical recovery excluded. Dashed line: launches and buys.','activity-note'));return box;
 }
 
  function formInput(placeholder,maxLength){const input=make('input');input.placeholder=placeholder;input.required=true;input.maxLength=maxLength;input.spellcheck=false;return input;}
 function walletsView(){const form=make('form',null,'addressform'), addr=formInput('Solana',44), label=formInput('',80), msg=make('p',null,'check'), submit=make('button',t('add'),'primary');label.required=false;form.append(field(t('walletAddress'),addr),field(t('label'),label),submit);form.onsubmit=async ev=>{ev.preventDefault();submit.disabled=true;try{await api('/api/wallets',{address:addr.value.trim(),label:label.value.trim()});addr.value=label.value='';msg.textContent=t('saved');void refresh(true);}catch(e){msg.textContent=e.message;}finally{submit.disabled=false;}};const box=pad(true);if(sessionInfo.beta){const maxActive=sessionInfo.watch_limit,maxSaved=sessionInfo.saved_limit;box.append(make('p',tr('Active limit: '+maxActive+' · Saved limit: '+maxSaved,'Активных: до '+maxActive+' · Сохранённых: до '+maxSaved),'muted'));}box.append(form,msg);const rows=make('div');rows.id='watch-rows';rows.append(watchRows());main.append(box,rows);}
 function watchRows(){return table(['label','master','watchStatus','open'],snapshot.watches.map(w=>[w.label||cut(w.address),make('span',w.address,'mono'),watchStatus(w),button(t(w.active?'stop':'start'),async e=>{const b=e.currentTarget;b.disabled=true;try{await api('/api/wallets/'+(w.active?'stop':'start'),{address:w.address});void refresh(true);}catch(err){copyStatus.textContent=err.message;b.textContent=err.message;}finally{b.disabled=false;}})]));}
 function traceView(){const box=pad(true),form=make('form',null,'addressform'), input=formInput('Solana',44);input.value=checkAddress;let requested=0;const trace=make('input');trace.type='checkbox';const submit=make('button',t('check'),'primary');const out=make('div');form.append(field(t('walletAddress'),input),field(t('trace'),trace),submit);box.append(form,out);main.append(box);function show(){out.replaceChildren();if(!checkResult)return;const {matches=[],candidates=[],trace_status,exchange,service}=checkResult;if(service){out.append(make('p',tr('Service wallet: ','Служебный кошелёк: ')+service.name+' (transaction tip)'),make('p',tr('Monitoring stops here.','Мониторинг останавливается.'),'muted'));return;}if(exchange){out.append(make('p',tr('Exchange wallet: ','Биржевой кошелёк: ')+exchange.exchange+' · '+exchange.label),make('p',tr('Monitoring stops at this address. It is not a cluster member.','Мониторинг останавливается на этом адресе. Он не включён в кластер.'),'muted'));return;}if(matches.length)out.append(table(['cluster','master','depth','parent','walletCount','confidence','evidence'],matches.map(m=>[m.cluster,m.master,m.depth,m.parent,m.wallet_count,connectionCell(m),evidenceCell(m)])));else out.append(make('p',t('notFound'),'muted'));if(candidates.length)out.append(make('h3',t('candidates')),table(['address','depth','amount','cluster','confidence','evidence'],candidates.map(c=>[c.address,c.depth,c.amount_sol,c.exchange?'CEX · '+c.exchange.exchange:(c.matched_cluster??'–'),connectionCell(c),evidenceCell(c)])));if(trace_status)out.append(make('p',t('traceStatus')+': '+trace_status,'muted'));}show();form.onsubmit=async ev=>{ev.preventDefault();const n=++requested;submit.disabled=true;checkAddress=input.value.trim();out.textContent=t('waiting');try{const res=await api('/api/check',{address:checkAddress,trace:trace.checked});if(n===requested&&out.isConnected){checkResult=res;show();}}catch(e){out.textContent=e.message;}finally{submit.disabled=false;}};}
-let graphAddress='';function graphView(){const selectedCluster=snapshot.clusters.find(c=>c.master===clusterChoice)||snapshot.clusters[0];if(!selectedCluster){main.append(make('p',t('noWatch'),'muted'));return;}clusterChoice=selectedCluster.master;const box=pad(true);box.append(select(snapshot.clusters.map(c=>[c.master,c.cluster||cut(c.master)]),clusterChoice,v=>{clusterChoice=v;graphAddress='';render();},t('choose')));const inspector=make('div',null,'graph-inspector');const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 640 330');svg.setAttribute('class','detailgraph');svg.setAttribute('aria-label',t('graph'));svg.setAttribute('role','group');const plot=new Map([[clusterChoice,[320,165]]]), groups=new Map();const wallets=(selectedCluster.wallets||[]).filter(w=>w.address!==clusterChoice);for(const w of wallets.slice(0,55)){const depth=Math.min(4,Math.max(1,Number(w.depth)||1));if(!groups.has(depth))groups.set(depth,[]);groups.get(depth).push(w);}for(const [depth,list] of groups)list.forEach((w,i)=>{const a=i/list.length*Math.PI*2+depth*.22;plot.set(w.address,[320+Math.cos(a)*depth*64,165+Math.sin(a)*depth*34]);});
+function observedEvidenceTable(edges){return table(['Sender','Recipient','SOL','Path status','Transaction'],edges.map(e=>[walletText(e.sender),walletText(e.recipient),e.amount_sol??'-',e.boundary?'Boundary: '+e.boundary:e.sender_linked&&e.recipient_linked?'Both on observed paths':e.sender_linked||e.recipient_linked?'One on an observed path':'Unclassified',e.signature?link(e.signature):'-']));}
+let graphAddress='';function graphView(){const selectedCluster=snapshot.clusters.find(c=>c.master===clusterChoice)||snapshot.clusters[0];if(!selectedCluster){main.append(make('p',t('noWatch'),'muted'));return;}clusterChoice=selectedCluster.master;const box=pad(true);box.append(select(snapshot.clusters.map(c=>[c.master,c.cluster||cut(c.master)]),clusterChoice,v=>{clusterChoice=v;graphAddress='';render();},t('choose')));const evidenceSummary=selectedCluster.evidence_summary;if(evidenceSummary)box.append(make('p',`Active graph: ${(selectedCluster.wallets||[]).length} addresses | Observed evidence: ${evidenceSummary.observed_edge_count??0} transfers across ${evidenceSummary.observed_address_count??0} addresses`,'muted'));if(selectedCluster.graph_cleared)box.append(make('p','Graph view cleared. Recorded connections are retained for monitoring and will appear again when a new event is detected.','muted'));const inspector=make('div',null,'graph-inspector');const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 640 330');svg.setAttribute('class','detailgraph');svg.setAttribute('aria-label',t('graph'));svg.setAttribute('role','group');const plot=new Map([[clusterChoice,[320,165]]]), groups=new Map();const wallets=(selectedCluster.wallets||[]).filter(w=>w.address!==clusterChoice);for(const w of wallets.slice(0,55)){const depth=Math.min(4,Math.max(1,Number(w.depth)||1));if(!groups.has(depth))groups.set(depth,[]);groups.get(depth).push(w);}for(const [depth,list] of groups)list.forEach((w,i)=>{const a=i/list.length*Math.PI*2+depth*.22;plot.set(w.address,[320+Math.cos(a)*depth*64,165+Math.sin(a)*depth*34]);});
 function symbol(tag,attrs,label){const node=document.createElementNS(svg.namespaceURI,tag);for(const [k,v] of Object.entries(attrs))node.setAttribute(k,v);if(label)node.textContent=label;svg.append(node);return node;}
 for(const w of wallets){const child=plot.get(w.address), parent=plot.get(w.parent);if(child&&parent)symbol('line',{x1:child[0],y1:child[1],x2:parent[0],y2:parent[1],stroke:knownConfidence(w)==='corroborated'?'var(--theme-muted)':'#647062','stroke-dasharray':knownConfidence(w)==='corroborated'?'none':'5 5'});}
 for(const [address,[x,y]] of plot){const m=address===clusterChoice;const node=symbol('circle',{cx:x,cy:y,r:m?10:4,fill:m?'var(--accent)':'var(--theme-muted)'});const title=document.createElementNS(svg.namespaceURI,'title');title.textContent=address;node.append(title);node.setAttribute('role','button');node.setAttribute('tabindex','0');node.setAttribute('aria-label',(m?'Master wallet ':'Linked wallet ')+address);node.setAttribute('data-node-address',address);node.addEventListener('click',()=>inspect(address));node.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();inspect(address);}});if(m||plot.size<15)symbol('text',{x:x+9,y:y-8,fill:'#cbd6c8','font-size':11},cut(address));}
 function inspect(address){graphAddress=address;const w=wallets.find(row=>row.address===address);inspector.replaceChildren(make('h3',address===clusterChoice?'Master wallet':'Funding link'),make('p',address,'mono'));if(w){inspector.append(make('p','Parent: '+(w.parent||'Unknown')),make('p','Depth: '+(w.depth??'Unknown')),connectionCell(w),evidenceCell(w));}else inspector.append(make('p','Monitoring starts from this address.','muted'));const b=button('Check wallet',()=>{checkAddress=address;checkResult=null;go('checkWallet');});inspector.append(b);svg.querySelectorAll('[data-node-address]').forEach(n=>n.setAttribute('aria-pressed',String(n.getAttribute('data-node-address')===address)));}
  const frame=make('div',null,'graph-layout'),stage=make('div',null,'graph-stage');stage.append(svg);frame.append(stage,inspector);inspect(plot.has(graphAddress)?graphAddress:clusterChoice);
- box.append(frame,make('p','Graph shows up to 55 linked addresses; table below contains all returned links. Select a node to inspect its evidence.','health-note'),make('p',tr('Solid: corroborated funding records. Dashed: possible link or no evidence stored.','Сплошная линия: есть несколько записей о финансировании. Пунктир: возможная связь или нет данных.'),'muted'),table(['address','parent','depth','confidence','evidence'],wallets.map(w=>[w.address,w.parent,w.depth,connectionCell(w),evidenceCell(w)])));main.append(box);}
+ box.append(frame,make('p','Graph shows up to 55 linked addresses; table below contains all returned links. Select a node to inspect its evidence.','health-note'),make('p',tr('Solid: corroborated funding records. Dashed: possible link or no evidence stored.','Сплошная линия: есть несколько записей о финансировании. Пунктир: возможная связь или нет данных.'),'muted'),table(['address','parent','depth','confidence','evidence'],wallets.map(w=>[w.address,w.parent,w.depth,connectionCell(w),evidenceCell(w)])));if(selectedCluster.observed_edges?.length){box.append(make('h2','Recent observed transfers'),make('p','Includes evidence outside the active graph. Address labels describe observed paths, not shared ownership. Up to 30 records.','muted'),observedEvidenceTable(selectedCluster.observed_edges));}main.append(box);}
 function perm(){return typeof Notification==='function'&&isSecureContext?Notification.permission:'unavailable';}
 const themes={green:{label:'Green',accent:'#76ff19',rgb:'118,255,25',muted:'#b0dba0'},red:{label:'Red',accent:'#ff5969',rgb:'255,89,105',muted:'#d8a4ab'},neon:{label:'Neon',accent:'#40e9ff',rgb:'64,233,255',muted:'#99d0d5'},pink:{label:'Pink',accent:'#ff72d3',rgb:'255,114,211',muted:'#ddabd0'}};
 let currentTheme='green',telegramState=null,telegramLink=null,telegramBusy=false,telegramError='',telegramPanel=null;
@@ -1451,7 +1496,7 @@ function themeKey(){return 'ares.theme.'+encodeURIComponent(String(sessionInfo.u
 function setTheme(name,persist=false){currentTheme=Object.hasOwn(themes,name)?name:'green';document.body.dataset.workspaceTheme=currentTheme;paintedStill=false;if(persist&&auth&&sessionInfo.username){try{localStorage.setItem(themeKey(),currentTheme);}catch{}}document.querySelectorAll('.theme-option').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.theme===currentTheme)));}
 function restoreTheme(){let saved='green';if(sessionInfo.username){try{saved=localStorage.getItem(themeKey())||'green';}catch{}}setTheme(saved);}
 function themeSettings(){const wrap=make('div');wrap.append(make('p','Choose the workspace accent. The public home page keeps the ARES green identity.','muted'));const options=make('div',null,'theme-options');for(const [key,theme] of Object.entries(themes)){const b=button('',()=>setTheme(key,true),'theme-option quiet');b.dataset.theme=key;b.setAttribute('aria-pressed',String(key===currentTheme));const swatch=make('i');swatch.style.backgroundColor=theme.accent;swatch.setAttribute('aria-hidden','true');b.append(swatch,make('span',theme.label));options.append(b);}wrap.append(options);return wrap;}
-const telegramKinds=[['distribution','SOL distribution'],['launch','Token launch'],['buy','Linked-wallet buy'],['sell','Linked-wallet sell']];
+const telegramKinds=[['distribution','SOL distribution'],['accumulation','SOL accumulation'],['launch','Token launch'],['buy','Linked-wallet buy'],['sell','Linked-wallet sell']];
 function safeTelegramLink(value,username){
  try{const u=new URL(value),bot=String(username||'').replace(/^@/,'');return /^[A-Za-z0-9_]{5,32}$/.test(bot)&&u.protocol==='https:'&&u.hostname==='t.me'&&!u.port&&!u.username&&!u.password&&!u.hash&&u.pathname.toLowerCase()===('/'+bot).toLowerCase()&&u.searchParams.getAll('start').length===1&&[...u.searchParams.keys()].length===1&&/^[A-Za-z0-9_-]{32}$/.test(u.searchParams.get('start'))?u.href:null;}catch{return null;}
 }
@@ -1507,9 +1552,134 @@ function showTelegram(){
 }
 
 
-function settings(){const wrap=make('div');wrap.append(make('p',t('explain'),'muted'));const badge=make('p',t({default:'allow',granted:'allowed',denied:'blocked',unavailable:'unavailable'}[perm()]));const b=button(t('allow'),async()=>{try{await Notification.requestPermission();}catch{}render();});b.disabled=perm()!=='default';wrap.append(badge,b);const grid=make('div',null,'settings-grid');const theme=panel('Appearance',themeSettings());telegramPanel=make('div');telegramPanel.id='telegram-settings';const telegram=panel('telegram',telegramPanel);telegram.classList.add('settings-telegram');const apiPanel=make('div');apiPanel.append(make('p','API access is not available in the beta.','muted'));const apiLink=make('a','API access','quiet');apiLink.href='#api';apiLink.id='settings-api-link';apiPanel.append(apiLink);grid.append(theme,telegram,panel('desktop',wrap),panel('API',apiPanel));main.append(grid);showTelegram();if(!telegramState&&!telegramBusy&&!telegramError)void telegramRequest('',undefined);}
+let dataBusy=false;
+function refreshDataWallets(){
+ const selectEl=q('#data-wallet');
+ if(!selectEl)return;
+ const prior=selectEl.value;
+ const options=snapshot.watches.map(w=>[w.address,(w.label||cut(w.address))+' · '+cut(w.address)]);
+ const key=JSON.stringify(options);
+ if(selectEl.dataset.options!==key){
+  selectEl.replaceChildren(make('option','Select saved wallet'));
+  selectEl.firstChild.value='';
+  for(const [value,label] of options){const opt=make('option',label);opt.value=value;selectEl.append(opt);}
+  selectEl.value=options.some(([value])=>value===prior)?prior:'';
+  selectEl.dataset.options=key;
+ }
+ const clear=q('#data-clear-wallet');if(clear)clear.disabled=dataBusy||!selectEl.value;
+}
+function dataManagement(){
+ const body=make('div',null,'data-management');
+ body.append(make('p','Clear panel history without stopping monitoring or changing Telegram delivery. Detection evidence and checkpoints are retained.','muted'));
+ const result=make('p','','suite-note');result.id='data-management-status';result.setAttribute('role','status');
+ const rows=[
+  ['logs','Clear activity log','Remove the current monitor messages from your panel.'],
+  ['alerts','Clear alert history','Hide recorded alerts. SOL transfer records remain available.'],
+  ['dashboard','Reset dashboard','Clear recorded events, token history, activity chart and monitor messages. Live network metrics remain.'],
+  ['wallet','Clear wallet history','Clear the selected wallet’s recorded events and token list. Its graph view resets until another event is detected.']
+ ];
+ const all=[];
+ for(const [action,title,description] of rows){
+  const row=make('div',null,'data-management-row');
+  const copy=make('div');copy.append(make('h3',title),make('p',description,'muted'));row.append(copy);
+  const controls=make('div',null,'data-management-controls');
+  let selectEl;
+  if(action==='wallet'){
+   selectEl=make('select');selectEl.id='data-wallet';selectEl.setAttribute('aria-label','Saved wallet');selectEl.onchange=refreshDataWallets;
+   controls.append(selectEl);
+  }
+  const b=button(action==='dashboard'?'Reset':'Clear',async()=>{
+   if(dataBusy)return;
+   const master=selectEl?.value;
+   if(action==='wallet'&&!master)return;
+   const name=selectEl?.selectedOptions[0]?.textContent;
+   if(!window.confirm(title+(name?' for '+name:'')+'? Existing monitoring and delivery will continue. Cleared panel history cannot be restored here.'))return;
+   const generation=epoch;dataBusy=true;all.forEach(el=>el.disabled=true);if(selectEl)selectEl.disabled=true;
+   result.textContent='Clearing…';
+   try{
+    await api('/api/data-management',{action,confirm:true,...(master?{master}:{})});
+    if(generation!==epoch)return;
+    await refresh(true);
+    if(generation!==epoch)return;
+    result.textContent=title+' completed.';
+   }catch(err){if(generation===epoch)result.textContent=err.message;}
+   finally{if(generation===epoch){dataBusy=false;all.forEach(el=>el.disabled=false);if(selectEl)selectEl.disabled=false;refreshDataWallets();}}
+  });
+  b.setAttribute('aria-label',title);
+  if(action==='wallet'){b.id='data-clear-wallet';b.disabled=true;}
+  all.push(b);controls.append(b);row.append(controls);body.append(row);
+ }
+ body.append(result);const panelEl=panel('Data management',body);panelEl.classList.add('settings-data');return panelEl;
+}
+function eventVisible(e,visibility){
+ if(!visibility)return true;
+ return e.id>(visibility.dashboard||0)&&e.id>(visibility.wallets?.[e.master]||0)&&
+        (e.kind==='sol'||e.id>(visibility.alerts||0));
+}
+function settings(){const wrap=make('div');wrap.append(make('p',t('explain'),'muted'));const badge=make('p',t({default:'allow',granted:'allowed',denied:'blocked',unavailable:'unavailable'}[perm()]));const b=button(t('allow'),async()=>{try{await Notification.requestPermission();}catch{}render();});b.disabled=perm()!=='default';wrap.append(badge,b);const grid=make('div',null,'settings-grid');const theme=panel('Appearance',themeSettings());telegramPanel=make('div');telegramPanel.id='telegram-settings';const telegram=panel('telegram',telegramPanel);telegram.classList.add('settings-telegram');const apiPanel=make('div');apiPanel.append(make('p','API access is not available in the beta.','muted'));const apiLink=make('a','API access','quiet');apiLink.href='#api';apiLink.id='settings-api-link';apiPanel.append(apiLink);grid.append(theme,telegram,panel('desktop',wrap),panel('API',apiPanel),dataManagement());main.append(grid);refreshDataWallets();showTelegram();if(!telegramState&&!telegramBusy&&!telegramError)void telegramRequest('',undefined);}
 
  function csv(){const safe=v=>'"'+String(v??'').replace(/^[\s]*[=+@\-]/,"'\$&").replace(/"/g,'""')+'"';const lines=[['ts','detected_at','detection_delay_sec','event','cluster','address','destination','flow_role','mint','signature','venue','amount_sol'],...snapshot.events.map(e=>[e.ts,e.detected_at,detectionDelay(e),e.kind,e.cluster,e.wallet,e.to,e.flow_role,e.mint,e.signature,e.venue,e.amount_sol])];const url=URL.createObjectURL(new Blob([lines.map(row=>row.map(safe).join(',')).join('\n')],{type:'text/csv;charset=utf-8'}));const a=make('a');a.href=url;a.download='ares-alerts.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
+function historicalJobs(){
+ const h=snapshot.monitor_health?.historical_scan;
+ if(!h||!Array.isArray(h.jobs))return null;
+ return h.jobs.filter(j=>snapshot.watches.some(w=>w.active&&w.address===j.master));
+}
+function historySummary(jobs){
+ const count=jobs.length,complete=jobs.filter(j=>j.status==='complete').length;
+ const processed=jobs.reduce((sum,j)=>sum+(Number.isFinite(j.processed)?j.processed:0),0);
+ const partial=jobs.some(j=>['partial','rpc_error'].includes(j.status));
+ if(!count)return snapshot.watches.some(w=>w.active)?'History: awaiting a scan':'History: no active watch';
+ return `History: ${complete}/${count} completed | ${processed.toLocaleString('en-US')} processed${partial?' | coverage incomplete':''}`;
+}
+let historyControlBusy=false,historyControlError='';
+async function controlHistory(master,action){
+ if(historyControlBusy)return;
+ historyControlBusy=true;historyControlError='';
+ document.querySelectorAll('.history-controls button').forEach(b=>b.disabled=true);
+ try{await api('/api/history-control',{master,action});}
+ catch(e){historyControlError=e.message;}
+ finally{historyControlBusy=false;await refresh(true);}
+}
+function historyControls(jobs){
+ const controls=make('div',null,'history-controls');
+ const roots=jobs.filter(j=>j.master===j.address);
+ for(const root of roots){
+  const members=jobs.filter(j=>j.master===root.master);
+  const paused=members.some(j=>j.status==='paused');
+  const pending=members.some(j=>['queued','scanning','draining','rpc_error'].includes(j.status));
+  const action=paused?'resume':pending?'pause':null;
+  if(action){const b=button(paused?'Resume history':'Pause history',()=>controlHistory(root.master,action));b.disabled=historyControlBusy;controls.append(b);}
+  if(!pending&&!paused&&['complete','partial'].includes(root.status)&&root.to_ts-root.from_ts<21600){const b=button('Extend history by 1 hour',()=>controlHistory(root.master,'extend'));b.disabled=historyControlBusy;controls.append(b);}
+ }
+ if(historyControlError){const e=make('p',historyControlError,'health-note');e.setAttribute('role','alert');controls.append(e);}
+ return controls;
+}
+function historyDetails(){
+ const jobs=historicalJobs();if(jobs===null)return null;
+ const section=make('section',null,'history-coverage');section.append(make('h3','Historical scan'),make('p',historySummary(jobs),'health-note'));
+ if(!jobs.length){section.append(make('p','No scan details yet. Live monitoring is independent.','health-note'));return section;}
+ const list=make('div',null,'health-addresses');
+ const labels={queued:'Queued',scanning:'Scanning',draining:'Processing',complete:'Complete',partial:'Incomplete',rpc_error:'Retrying',paused:'Paused'};
+ for(const j of jobs){
+  const line=make('div',null,'health-address'),addr=make('span',j.address,'mono data-value');addr.title=j.address;
+  line.append(addr,make('span',labels[j.status]||'Pending'));
+  const requested=j.from_ts&&j.to_ts?`${fmt(j.from_ts)} to ${fmt(j.to_ts)} UTC`:'Window unavailable';
+  line.append(make('small','Requested: '+requested));
+  const covered=j.covered_from&&j.covered_to?`${fmt(j.covered_from)} to ${fmt(j.covered_to)} UTC`:'Not yet established';
+  line.append(make('small','Coverage: '+covered));
+  line.append(make('small',`${j.processed??'Unknown'} processed | ${j.failed_skipped??'Unknown'} failed skipped | ${j.pending??'Unknown'} pending`));list.append(line);
+ }
+ section.append(list,historyControls(jobs),make('p','Historical records are separate from new alerts. An incomplete scan is not proof of absence.','health-note'));return section;
+}
+function walletRecoveryDetails(h){
+ const control=h?.migration_control;if(!control?.wallet_only)return null;
+ const box=make('section',null,'wallet-recovery');box.append(make('h3','Wallet-only recovery'));
+ const grid=make('dl',null,'health-grid');
+ for(const [label,value] of [['Active wallet pending',h.backlog_entries],['Paused wallet pending',h.paused_backlog_entries],['Archived market queue',h.retired_token_backlog],['Migration checks pending',control.pending_entries],['Verified migrations',control.verified],['Unresolved migrations',control.unresolved],['Partial migration checks',control.partial]]){
+  const cell=make('div');cell.append(make('dt',label),make('dd',Number.isFinite(value)?value.toLocaleString('en-US'):'Unknown'));grid.append(cell);
+ }
+ box.append(grid,make('p','Market traffic is not part of wallet recovery. Migration verification runs separately; incomplete checks do not confirm a canonical pool.','health-note'));return box;
+}
 function monitorPanel(){
  const box=pad(true),h=snapshot.monitor_health;
  const title=make('div',null,'health-title'),state=make('span',h?.worker_alive===true?'Worker running':h?.worker_alive===false?'Worker stopped':'Unknown','health-state');
@@ -1523,7 +1693,9 @@ function monitorPanel(){
  for(const w of active){const found=addresses?.find(a=>a.master===w.address&&a.address===w.address),line=make('div',null,'health-address');
  const name=make('span',w.label||cut(w.address),'mono');name.title=w.address;line.append(name,make('span',w.status?watchStatus(w):'Unknown'),make('small',found?.last_checked?('Master: '+(found.status?watchStatus(found):'Unknown')+' | checked '+fmt(found.last_checked)):'Master check time: unknown'));rows.append(line);}
  if(!active.length)rows.append(make('p','No active master wallets.','health-note'));
- box.append(rows);if(addresses?.length){const detail=make('details');detail.append(make('summary','Address processing details'));const list=make('div',null,'health-addresses');for(const a of addresses){const line=make('div',null,'health-address');const address=make('span',cut(a.address),'mono');address.title=a.address;line.append(address,make('span',a.status?watchStatus(a):'Unknown'),make('small',a.last_checked?'Checked '+fmt(a.last_checked):'Check time unknown'));list.append(line);}detail.append(list);box.append(detail);}box.append(make('p','Worker status is not a guarantee of complete history. Pending age is based on transaction time; confirmed observations remain provisional.','health-note'),button('View watchlist',()=>go('wallets')));
+ box.append(rows);if(addresses?.length){const detail=make('details');detail.append(make('summary','Address processing details'));const list=make('div',null,'health-addresses');for(const a of addresses){const line=make('div',null,'health-address');const address=make('span',a.address,'mono data-value');address.title=a.address;line.append(address,make('span',a.status?watchStatus(a):'Unknown'),make('small',a.last_checked?'Checked '+fmt(a.last_checked):'Check time unknown'));list.append(line);}detail.append(list);box.append(detail);}box.append(make('p','Worker status is not a guarantee of complete history. Pending age is based on transaction time; confirmed observations remain provisional.','health-note'),button('View watchlist',()=>go('wallets')));
+ const recovery=walletRecoveryDetails(h);if(recovery)box.append(recovery);
+ const history=historyDetails();if(history)box.append(history);
  return box;
 }
 
@@ -1557,7 +1729,7 @@ function updateDashboardWatch(keepError=true){
  picker.value=dashboardWatch;picker.disabled=!choices.length||dashboardBusy;
  const watch=snapshot.watches.find(w=>w.address===dashboardWatch),active=snapshot.watches.filter(w=>w.active).length;
  toggle.textContent=watch?.active?'Pause monitoring':'Start monitoring';toggle.className=watch?.active?'quiet':'primary';toggle.disabled=!watch||dashboardBusy;
- if(!dashboardBusy&&!(keepError&&note.dataset.error==='true')){note.dataset.error='false';note.textContent=watch?(watchStatus(watch)+' · '+active+'/'+(sessionInfo.watch_limit??'–')+' active · '+cut(watch.address)):'Add a wallet to begin monitoring.';note.title=watch?.address||'';}
+ if(!dashboardBusy&&!(keepError&&note.dataset.error==='true')){note.dataset.error='false';note.textContent=watch?(watchStatus(watch)+' · '+active+'/'+(sessionInfo.watch_limit??'–')+' active · '+watch.address):'Add a wallet to begin monitoring.';note.title=watch?.address||'';}
 }
 function dashboardMetrics(){
  const metrics=make('div',null,'metrics'),labels={wallets:'Tracked wallets',clusters:'Known clusters',tokens:'Detected tokens',signals:'Observed signals'},captions={wallets:'Master and linked addresses',clusters:'Known funding groups',tokens:'pump.fun launches',signals:'Stored event records'};
@@ -1573,7 +1745,7 @@ function briefLog(){
  const logs=Array.isArray(snapshot.logs)?[...snapshot.logs].sort((a,b)=>timestampMs(b.ts)-timestampMs(a.ts)).slice(0,5):[];
  if(!logs.length)box.append(make('p','No processing messages yet. Start a watch to see updates here.','dash-log-empty'));
  else{const list=make('ul',null,'dash-logs');for(const line of logs){const li=make('li'),dot=make('i');li.dataset.level=line.level||'info';dot.setAttribute('aria-hidden','true');li.append(dot,make('p',line.message),make('time',validTimeLabel(timestampMs(line.ts))+' UTC'));list.append(li);}box.append(list);}
- box.append(make('p','Confirmed observations are provisional. HTTP recovery remains active.','activity-note'));return box;
+ const history=historicalJobs();box.append(make('p',history===null?'Confirmed observations are provisional. HTTP recovery remains active.':historySummary(history),'activity-note'));return box;
 }
 function dashboardOverview(){
  const headingRow=heading('overview');headingRow.querySelector('h1').textContent='Dashboard';headingRow.querySelector('.workspace-subtitle').textContent='Track funding, pump.fun launches and related trades from one workspace.';
@@ -1614,7 +1786,7 @@ function suiteHeading(name,description,actions){
  const row=make('div',null,'headline'),text=make('div');text.append(make('h1',suiteTitles[name]),make('p',description,'workspace-subtitle'));row.append(text);if(actions)row.append(actions);return row;
 }
 function suiteStatus(parent,text,isError=false){if(!text)return;const p=make('p',text,isError?'suite-error':'suite-note');p.setAttribute('role',isError?'alert':'status');parent.append(p);}
-function walletText(address){const span=make('span',cut(address),'mono suite-address');span.title=address||'';return span;}
+function walletText(address){const span=make('span',address||'-','mono suite-address data-value');span.title=address||'';return span;}
 function suiteInput(placeholder,maxLength,required=true){
  const input=make('input');input.placeholder=placeholder;input.maxLength=maxLength;input.required=required;input.autocomplete='off';input.spellcheck=false;return input;
 }
@@ -1638,7 +1810,8 @@ function renderInvestigation(){
  if(report.exchange||report.service){const boundary=pad(true),identity=report.exchange||report.service;boundary.append(make('h2','Service boundary'),make('p',identity.exchange||identity.name||identity.label||'Identified service'),make('p','The service label is informational; do not infer common ownership from transfers to or from a service.','suite-note'));out.append(boundary);}
  if(report.excluded&&!report.exchange&&!report.service)suiteStatus(out,'This address is excluded from automatic expansion.');if(report.truncated)suiteStatus(out,'More matches exist than shown. Results are limited to the first 30 recorded paths.');
  const matches=Array.isArray(report.matches)?report.matches:[];
- if(!matches.length){const empty=pad(true);empty.append(make('h2','No stored cluster path'),make('p','ARES has not recorded a connection for this address. This is not proof that no connection exists.','suite-note'));out.append(empty);return;}
+ if(report.observed_edges?.length){const observed=pad(true);observed.append(make('h2','Observed transfers'),make('p','Exact recorded transfers involving this wallet; an active cluster path is not required.','suite-note'),observedEvidenceTable(report.observed_edges));if(report.observed_edges_truncated)observed.append(make('p','Showing the 100 most recent records.','suite-note'));out.append(observed);}
+ if(!matches.length){const empty=pad(true);empty.append(make('h2','No stored cluster path'),make('p','ARES has not established an active cluster path for this address. Recorded transfers may still exist; an absent path is not proof of no connection.','suite-note'));out.append(empty);return;}
  for(const match of matches){
   const card=pad(true),head=make('div',null,'suite-section-head'),title=make('div');title.append(make('h2',match.cluster||cut(match.master)),make('p','Master: '+(match.master||'Unknown'),'mono suite-wrap suite-note'));const badge=make('span',knownConfidence(match),'suite-confidence');head.append(title,badge);card.append(head);
   const path=Array.isArray(match.path)?match.path:[];
@@ -1659,7 +1832,7 @@ function historyView(){
  const box=pad(true),form=make('form',null,'suite-query history-query'),master=make('select'),kind=make('select'),submit=make('button','Load history','primary'),results=make('div',null,'suite-results');master.id='history-master';kind.id='history-kind';results.id='history-results';
  if(!snapshot.watches.some(w=>w.address===historyState.master)){historyState.master=snapshot.watches[0]?.address||'';historyState.loaded=false;historyState.events=[];historyState.next=null;}
  for(const w of snapshot.watches){const opt=make('option',w.label||cut(w.address));opt.value=w.address;master.append(opt);}if(!snapshot.watches.length){const opt=make('option','No saved clusters');opt.value='';master.append(opt);}
- master.value=historyState.master;for(const [v,label] of [['all','All events'],['sol','SOL transfers'],['distribution','Distributions'],['launch','Token launches'],['buy','Linked-wallet buys'],['sell','Linked-wallet sells']]){const opt=make('option',label);opt.value=v;kind.append(opt);}kind.value=historyState.kind;
+ master.value=historyState.master;for(const [v,label] of [['all','All events'],['sol','SOL transfers'],['distribution','Distributions'],['accumulation','Accumulations'],['launch','Token launches'],['buy','Linked-wallet buys'],['sell','Linked-wallet sells']]){const opt=make('option',label);opt.value=v;kind.append(opt);}kind.value=historyState.kind;
  master.disabled=!snapshot.watches.length||historyState.busy;kind.disabled=historyState.busy;submit.disabled=!historyState.master||historyState.busy;
  master.onchange=()=>{historyState.master=master.value;historyState.loaded=false;historyState.events=[];historyState.next=null;historyState.selected=null;historyState.error='';renderHistory();};
  kind.onchange=()=>{historyState.kind=kind.value;historyState.loaded=false;historyState.events=[];historyState.next=null;historyState.selected=null;historyState.error='';renderHistory();};
@@ -1735,20 +1908,21 @@ function guideView() {
     {id:'start',title:'1. Start monitoring',summary:'Choose a single public address as the starting point for your investigation.',steps:[
       ['Open Dashboard.','Under Monitor wallet, paste the public Solana wallet address and optionally enter a label you will recognize. Use a wallet address, not your seed phrase or a private key.'],
       ['Save the address.','Select Add wallet. The address appears in the saved-wallet selector in Watchlist. Saving a master does not start monitoring by itself.'],
-      ['Start the watch.','Select that wallet and click Start monitoring. Check the status message and Monitor log to see whether processing has started, is recovering history, or requires attention.'],
+      ['Start the watch.','Select that wallet and click Start monitoring. Live monitoring starts independently of the automatic one-hour history scan. Check Monitor log for separate live and historical status.'],
       ['Pause or switch.','Select Pause monitoring to stop watching that master. To monitor another saved master, pause the active one first, select the other address, then start monitoring. Pause does not erase stored history.']
     ],note:'Beta permits one active master per account and up to ten saved master wallets. Related addresses are discovered within the active master’s bounded funding graph; they are not ten independent watches.',action:['Open dashboard','overview']},
     {id:'dashboard',title:'2. Read the dashboard',summary:'Use the dashboard as the operational view of the current watch.',items:[
       ['Watchlist status','Shows the selected master and its processing status. Active watch count is an account limit, not the number of related wallets.'],
       ['Tracked wallets / Known clusters','Counts the master wallets and linked addresses recorded by ARES. A recorded cluster is a funding-connected research group, not a verified entity identity.'],
       ['Detected tokens / Observed signals','Counts stored pump.fun creations and recorded signal events. Counts do not measure total blockchain activity.'],
-      ['Network activity','Plots the loaded event records over the last 24 hours. Solid line shows observed events; dashed line shows launches and buys. The chart and summary use only up to 500 records loaded in this session, not a complete chain history.'],
+      ['Network activity','Shows live detections from the active watch over the last five minutes. Each point covers 20 seconds. Historical recovery is excluded; the dashed line shows launches and buys.'],
       ['Monitor log','Shows recent processing messages, current stream status, pending work and its oldest age where known. Select View all for detailed logs and monitor health.'],
       ['Event feed / Details','Filter the feed by event type, then select Details. Use the transaction signature to inspect the on-chain event and the exact mint to identify a token. UTC chain time and detection time are different values. Unknown times and unavailable amounts must not be estimated. Export signals downloads the loaded feed as CSV.']
     ],note:'Detection delay describes a recorded event. An old historical event may be detected much later. A low delay for one signal does not prove complete coverage or a fixed latency for later events.'},
     {id:'signals',title:'3. Interpret signals and confidence',summary:'Start with the exact transaction and mint, then read the funding path that connects the actor to the watched master.',items:[
       ['SOL transfer','A recorded movement of native SOL. An incoming transfer from an unclassified address does not establish that the sender is part of the cluster. A transfer to a service or an unlinked recipient may be shown without extending the graph.'],
-      ['SOL distribution','A pattern of observed SOL funding from a sender to distinct recipients, evaluated within configured time and amount rules. One forwarded amount may pass through multiple addresses; relay volume is not fresh capital. A single transfer is not necessarily a distribution.'],
+      ['SOL distribution','Confirmed outgoing SOL from a sender to distinct recipients. The total includes observed transfers to unclassified recipients outside the active graph. Relay volume is not fresh capital.'],
+       ['SOL accumulation','Confirmed incoming SOL at one receiver from distinct senders. Separate established paths from unclassified senders. Funding paths do not determine ownership.'],
       ['Token launch','A successful, supported token creation on pump.fun by a wallet linked to the watched master at the time of creation. Verify the mint and creation signature. Similar ticker names are not the same token.'],
       ['Linked-wallet buy','The first supported purchase of that observed mint identified by ARES after the launch, by a different linked wallet with a prior funding path. A creator’s own launch buy, an unrelated buyer, a different mint or a token transfer alone does not establish this signal. This is first observed within available records, not the first-ever market purchase.'],
       ['Linked-wallet sell','The first supported observed sale in the tracked network for that mint. ARES can follow supported PumpSwap trades after a verified migration. It does not claim coverage of every venue.'],
@@ -1772,7 +1946,7 @@ function guideView() {
       ['Verify the bot in ARES.','Open Settings → Telegram. Enter Bot username and BotFather token in the dedicated fields, then select Verify bot. Make sure the configured username matches the actual bot. ARES verifies the bot and clears the password field after submission.'],
       ['Start the private connection.','Select Connect Telegram to create a one-time link. Select Open Telegram, open the dedicated bot in a private chat, and press Start. The bot sends an eight-digit confirmation code.'],
       ['Confirm your chat.','Return to the ARES Telegram section, enter the code in Confirmation code from the bot and select Confirm connection. The link and code expire; use Create new link if needed. Do not send the code to another person.'],
-      ['Choose the signals.','Enable Telegram alerts and select SOL distribution, Token launch, Linked-wallet buy and/or Linked-wallet sell. Select Save Telegram settings. Disabled types and weak or unknown linked-trade connections may remain visible in the panel without being forwarded.'],
+      ['Choose the signals.','Enable Telegram alerts and select SOL distribution, SOL accumulation, Token launch, Linked-wallet buy and/or Linked-wallet sell. Select Save Telegram settings. Disabled types and weak or unknown linked-trade connections may remain visible in the panel without being forwarded.'],
       ['Pause or remove the connection.','Uncheck Enable Telegram alerts and save to pause delivery without changing monitoring. Disconnect Telegram removes the private chat binding. Remove personal bot clears the configured bot from this account. To resume, reconnect or re-enable as appropriate.']
     ],note:'Never share the bot token, include it in screenshots or paste it into public documentation, messages, source files or GitHub. Enter it only in the intended ARES Telegram settings form on the trusted app; on a remote deployment use HTTPS. If exposed, revoke and regenerate it in BotFather. The bot never needs your Telegram password, Solana private key or seed phrase. Telegram sends eligible new observations only; it is not a historical backfill channel. Delivery can be delayed or fail during outages, and previously generated alerts are not automatically resent.',action:['Open settings','settings']},
     {id:'monitor',title:'7. Monitor health and recovery',summary:'ARES tracks live events and attempts to recover missing history when monitoring is interrupted.',items:[
@@ -1780,12 +1954,15 @@ function guideView() {
       ['Configured / Connecting','Connection setup or retry is in progress. Review the monitor log before assuming the watch is live.'],
       ['Waiting for an active wallet','No active watch is available for subscription. Start a saved master in Dashboard.'],
       ['Reconnecting / Recovery','The live stream is interrupted or not available. ARES attempts to recover missed history and maintain its checkpoints.'],
+      ['Historical scan','Open Monitor log, then View all to see the requested range, verified coverage, processed entries and skipped failed transactions. Pause or resume this scan without stopping live monitoring. Extend the requested window by one hour when the previous scan has finished. Historical records do not trigger new alerts.'],
       ['Pending / Oldest','Pending represents work still queued for processing. Oldest is the age of the oldest queued entry where known. Large or increasing backlog means the system is catching up.'],
-      ['History gap / Connection errors','Missing transaction order, incomplete history or connection interruptions can delay recovery. ARES retains checkpoints instead of guessing order. Look for recovery messages and allow the backlog to drain.']
+      ['History gap / Connection errors','Missing transaction order, incomplete history or connection interruptions can delay recovery. ARES retains checkpoints instead of guessing order. Look for recovery messages and allow the backlog to drain.'],
+      ['Wallet-only recovery','Active recovery tracks watched wallets, not all trades in a market pool. Paused watch queues stay stored without using active processing time. Separate migration checks verify the token’s canonical pool before related trades qualify.']
     ],note:'Check the monitor status and pending work before interpreting a missing alert. Recovery may be incomplete, and detection time varies.'},
     {id:'settings',title:'8. Workspace preferences',summary:'Settings contains appearance, alert delivery and browser preferences.',items:[
       ['Themes','Choose Green (the default), Red, Neon or Pink. This changes the authenticated workspace accent; the public home page retains its ARES identity.'],
       ['Desktop notifications','Allow browser notifications when supported and acceptable. Browser or operating system settings can block delivery. Desktop alerts do not replace server-side Telegram delivery.'],
+      ['Data management','Clear the activity log, alert history, dashboard or an individual wallet’s panel history. Detection evidence and monitoring checkpoints are retained.'],
       ['API','API access remains under development and is not part of the public beta. No personal API trading integration is enabled by opening this section.']
     ],action:['Open settings','settings']},
     {id:'troubleshooting',title:'9. Troubleshooting and beta limitations',summary:'Use recorded evidence rather than assuming an empty or delayed result means the network is clear.',items:[
@@ -1819,15 +1996,67 @@ if(section==='alerts')main.append(eventTable());if(section==='wallets')walletsVi
 if(section==='tokens')main.append(table(['Ticker','contract','cluster','address','venue','pool','time','signature'],snapshot.tokens.map(row=>[typeof row.symbol==='string'&&row.symbol.trim()?row.symbol.trim():'—',copyContract(row.mint),row.cluster,row.creator,row.venue,row.pool,fmt(row.ts),link(row.signature)])));
 if(section==='logs')main.append(monitorPanel(),table(['recorded','status','event'],snapshot.logs.map(row=>[fmt(row.ts),row.level,row.message])));}
 const notices=new Map();const native=new Map();
-function renderAlerts(){stack.hidden=!notices.size;stack.replaceChildren();for(const e of [...notices.values()].reverse()){const card=make('article',null,'box alert-pop'), tools=make('div',null,'alert-foot');tools.append(button(t('open'),()=>{dismiss(e.id);showEvent(e.id,true);}),button(t('close'),()=>dismiss(e.id)));card.append(eventInfo(e),tools);stack.append(card);}}
-function dismiss(id){notices.delete(id);native.get(id)?.close();native.delete(id);renderAlerts();}
-function notify(e){if(e.kind==='sol'||e.live===false||e.live===0||notices.has(e.id))return;notices.set(e.id,e);while(notices.size>30){const oldest=notices.keys().next().value;notices.delete(oldest);native.get(oldest)?.close();native.delete(oldest);}
-if(perm()==='granted'&&(document.hidden||!document.hasFocus()))try{const n=new Notification('ARES · '+eventLabel(e),{body:[e.mint&&t('contract')+': '+e.mint,e.cluster,amount(e),e.venue,e.kind==='distribution'&&e.transfer_count!=null&&t('transferCount')+': '+e.transfer_count,e.kind==='distribution'&&e.recipient_count!=null&&t('recipientCount')+': '+e.recipient_count,['buy','sell'].includes(e.kind)&&t(knownConfidence(e))].filter(Boolean).join('\n'),tag:'ares-'+e.id});native.set(e.id,n);n.onclose=()=>native.delete(e.id);n.onclick=()=>{window.focus();if(!auth){n.close();return;}showEvent(e.id,true);notices.delete(e.id);notices.set(e.id,e);renderAlerts();stack.scrollTop=0;stack.querySelector('input')?.focus();n.close();};}catch{}}
+let selectingPointer=null,panelRenderPending=false,alertsRenderPending=false,historyResetPending=false;
+function selectingData(root){
+ const selection=window.getSelection();
+ return !!(selectingPointer&&root.contains(selectingPointer))||
+        !!(selection&&!selection.isCollapsed&&(root.contains(selection.anchorNode)||root.contains(selection.focusNode)));
+}
+document.addEventListener('pointerdown',event=>{
+ if(event.button!==0||!(event.target instanceof Element))return;
+ if((main.contains(event.target)||stack.contains(event.target))&&!event.target.closest('button,input,select,textarea,summary,[role=button]')){
+  selectingPointer=event.target;
+ }
+});
+function endSelectingPointer(){selectingPointer=null;}
+window.addEventListener('pointerup',endSelectingPointer);
+window.addEventListener('pointercancel',endSelectingPointer);
+window.addEventListener('blur',endSelectingPointer);
+let alertTimer=null;
+function closeAlertBatch(){
+ clearTimeout(alertTimer);alertTimer=null;notices.clear();native.forEach(n=>n.close());native.clear();renderAlerts();
+}
+function expireAlerts(){
+ if(stack.matches(':hover')||stack.contains(document.activeElement)||selectingData(stack)){alertTimer=setTimeout(expireAlerts,1000);return;}
+ closeAlertBatch();
+}
+function alertSummary(e){
+ const parts=[e.cluster||cut(e.master),amount(e)];
+ if(e.kind==='distribution'&&e.recipient_count!=null)parts.push(e.recipient_count+' recipients');
+ if(e.kind==='accumulation'&&e.sender_count!=null)parts.push(e.sender_count+' senders');
+ return parts.filter(p=>p&&p!=='-').join(' | ');
+}
+function renderAlerts(){
+ if(auth&&(selectingData(stack)||stack.contains(document.activeElement))&&notices.size){alertsRenderPending=true;return;}
+ alertsRenderPending=false;stack.hidden=!notices.size;
+ if(!notices.size){clearTimeout(alertTimer);alertTimer=null;stack.replaceChildren();return;}
+ const e=[...notices.values()].at(-1),count=notices.size,card=make('article',null,'box alert-pop'),header=make('div',null,'alert-head'),tools=make('div',null,'alert-foot');
+ header.append(pill(e.kind,e),make('time',validTimeLabel(detectionTime(e)),'mono muted'));
+ card.append(header,make('h3',alertSummary(e)));
+ if(count>1)card.append(make('p',count+' new signals | all in Event feed','muted'));
+ tools.append(button('Details',()=>{closeAlertBatch();showEvent(e.id,true);}),button('Dismiss',closeAlertBatch));
+ card.append(tools);stack.replaceChildren(card);
+ if(!alertTimer)alertTimer=setTimeout(expireAlerts,8000);
+}
+function notify(e){
+ if(e.kind==='sol'||!(e.live===true||e.live===1)||e.historical===true||e.historical===1||notices.has(e.id)||!(Date.now()-detectionTime(e)<=120000))return;
+ notices.set(e.id,e);
+}
+function notifyNative(){
+ if(perm()!=='granted'||(!document.hidden&&document.hasFocus())||!notices.size)return;
+ const e=[...notices.values()].at(-1),count=notices.size;
+ if(native.size)return;
+ try{
+  const n=new Notification('ARES | '+eventLabel(e),{body:alertSummary(e)+(count>1?' | '+count+' new signals':''),tag:'ares-live-summary'});
+  native.set(e.id,n);n.onclose=()=>native.delete(e.id);n.onclick=()=>{window.focus();if(auth)showEvent(e.id,true);closeAlertBatch();};
+ }catch(err){console.warn('Desktop notification unavailable:',err.name);}
+}
+
 let connection='waiting';
 async function api(url,body){const options={credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(20000)};if(body!==undefined)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json','X-ARES-UI':'1'},body:JSON.stringify(body)});const r=await fetch(url,options);const json=await r.json();if(!r.ok){const e=new Error(typeof json.error==='string'?json.error:t('error'));e.code=r.status;throw e;}return json;}
-function signedOut(){epoch++;auth=false;delete document.body.dataset.workspaceTheme;currentTheme='green';telegramState=null;telegramLink=null;telegramBusy=false;telegramError='';telegramPanel=null;sessionInfo={...sessionInfo,authenticated:false,username:''};clearInterval(poll);poll=null;requesting=null;cursor=0;baseline=false;selected=null;filter='';section='overview';dashboardWatch='';dashboardBusy=false;resetSuite();checkResult=null;checkAddress='';clusterChoice='';graphAddress='';snapshot={watches:[],events:[],tokens:[],clusters:[],logs:[],metrics:{}};notices.clear();native.forEach(n=>n.close());native.clear();app.hidden=true;front.hidden=false;main.replaceChildren();renderAlerts();status('waiting');}
-async function refresh(force=false){if(!auth)return;if(requesting){if(force){await requesting;if(auth)return refresh(true);}return;}const generation=epoch;let resolve;requesting=new Promise(ok=>resolve=ok);try{const s=await api('/api/state?after='+cursor);if(generation!==epoch)return;const entries=[...(s.events||[]),...(s.corrections||[])], fresh=(s.events||[]).filter(e=>!snapshot.events.some(old=>old.id===e.id));const delivery=s.delivery||{};const merged=[...new Map([...snapshot.events,...entries].map(e=>[e.id,e])).values()].sort(sortEvents).slice(0,500).map(e=>Object.hasOwn(delivery,e.id)?{...e,telegram:delivery[e.id]}:e);const next={...snapshot,...s,events:merged};const changed=JSON.stringify(next)!==JSON.stringify(snapshot);snapshot=next;cursor=Math.max(cursor,Number(s.last_id)||0);if(baseline&&fresh.length){[...fresh].reverse().forEach(notify);renderAlerts();}baseline=true;connection='connected';status(connection);if(force||changed){const active=document.activeElement;const hasFocus=main.contains(active)&&active!==main;if(section==='overview'&&q('#dashboard-metrics'))refreshDashboard();else if(section==='wallets'&&q('#watch-rows'))q('#watch-rows').replaceChildren(watchRows());else if(section==='settings'&&q('#telegram-settings')){}else if(!hasFocus&&section!=='checkWallet'&&!suitePages.includes(section)&&!(section==='alerts'&&q('#event-detail')?.contains(active)))render();}}
-catch(e){if(generation!==epoch)return;if(e.code===401){signedOut();return;}connection='disconnected';status(connection);}finally{resolve();if(generation===epoch)requesting=null;}}
+function signedOut(){epoch++;auth=false;dataBusy=false;selectingPointer=null;panelRenderPending=false;alertsRenderPending=false;historyResetPending=false;window.getSelection()?.removeAllRanges();delete document.body.dataset.workspaceTheme;currentTheme='green';telegramState=null;telegramLink=null;telegramBusy=false;telegramError='';telegramPanel=null;sessionInfo={...sessionInfo,authenticated:false,username:''};clearInterval(poll);poll=null;requesting=null;cursor=0;baseline=false;selected=null;filter='';section='overview';dashboardWatch='';dashboardBusy=false;resetSuite();checkResult=null;checkAddress='';clusterChoice='';graphAddress='';snapshot={watches:[],events:[],tokens:[],clusters:[],logs:[],metrics:{}};notices.clear();native.forEach(n=>n.close());native.clear();app.hidden=true;front.hidden=false;main.replaceChildren();renderAlerts();status('waiting');}
+async function refresh(force=false){if(!auth)return;if(requesting){if(force){await requesting;if(auth)return refresh(true);}return;}const generation=epoch;let resolve;requesting=new Promise(ok=>resolve=ok);try{const s=await api('/api/state?after='+cursor);if(generation!==epoch)return;const visibility=s.panel_visibility;const visibilityChanged=JSON.stringify(visibility)!==JSON.stringify(snapshot.panel_visibility);if(visibilityChanged&&visibility){for(const [id,e] of [...notices])if(!eventVisible(e,visibility)){notices.delete(id);native.get(id)?.close();native.delete(id);}renderAlerts();historyState.request++;historyState.busy=false;historyState.loaded=false;historyState.events=[];historyState.next=null;historyState.selected=null;historyState.error='';historyResetPending=true;}const entries=[...(s.events||[]),...(s.corrections||[])].filter(e=>eventVisible(e,visibility)), fresh=(s.events||[]).filter(e=>e.id>cursor&&eventVisible(e,visibility)&&!snapshot.events.some(old=>old.id===e.id));const delivery=s.delivery||{};const merged=[...new Map([...snapshot.events.filter(e=>eventVisible(e,visibility)),...entries].map(e=>[e.id,e])).values()].sort(sortEvents).slice(0,500).map(e=>Object.hasOwn(delivery,e.id)?{...e,telegram:delivery[e.id]}:e);const next={...snapshot,...s,events:merged};const changed=JSON.stringify(next)!==JSON.stringify(snapshot);snapshot=next;cursor=Math.max(cursor,Number(s.last_id)||0);if(baseline&&fresh.length){const prior=notices.size;[...fresh].reverse().forEach(notify);if(notices.size!==prior){renderAlerts();notifyNative();}}baseline=true;connection='connected';status(connection);if(alertsRenderPending&&!selectingData(stack)&&!stack.contains(document.activeElement))renderAlerts();if(force||changed||panelRenderPending){if(selectingData(main)){panelRenderPending=true;return;}panelRenderPending=false;const active=document.activeElement;const hasFocus=main.contains(active)&&active!==main;if(section==='overview'&&q('#dashboard-metrics'))refreshDashboard();else if(section==='wallets'&&q('#watch-rows'))q('#watch-rows').replaceChildren(watchRows());else if(section==='settings'&&q('#telegram-settings')){refreshDataWallets();}else if(section==='history'&&historyResetPending){historyResetPending=false;renderHistory();}else if(!hasFocus&&section!=='checkWallet'&&!suitePages.includes(section)&&!(section==='alerts'&&q('#event-detail')?.contains(active)))render();}}
+catch(e){if(generation!==epoch)return;if(e.code===401){signedOut();return;}connection='disconnected';status(connection);const activityLabel=q('.activity-live');if(activityLabel){activityLabel.textContent='Connection lost';activityLabel.dataset.live='false';}}finally{resolve();if(generation===epoch)requesting=null;}}
 function signedIn(){if(auth)return;epoch++;auth=true;restoreTheme();front.hidden=true;app.hidden=false;connection='waiting';localize();render();main.focus({preventScroll:true});window.scrollTo(0,0);routeDocs();void refresh();poll=setInterval(refresh,1000);}
 login.onsubmit=async e=>{e.preventDefault();const b=login.querySelector('button');b.disabled=true;q('#login-error').textContent='';try{
  const form=new FormData(login);

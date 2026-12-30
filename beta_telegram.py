@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 from web_runtime import _opener
 
-TYPES=('distribution','launch','buy','sell')
+TYPES=('distribution','accumulation','launch','buy','sell')
 TTL=600
 
 
@@ -56,7 +56,7 @@ class TelegramSubscriptions:
         with self.db() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS subscriptions(account TEXT PRIMARY KEY,chat INTEGER UNIQUE,
-                    enabled INTEGER NOT NULL DEFAULT 0,types TEXT NOT NULL DEFAULT '["distribution","launch","buy","sell"]',
+                    enabled INTEGER NOT NULL DEFAULT 0,types TEXT NOT NULL DEFAULT '["distribution","accumulation","launch","buy","sell"]',
                     cursor INTEGER NOT NULL DEFAULT 0,retry_id INTEGER,retry_at INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS challenges(account TEXT PRIMARY KEY,nonce TEXT UNIQUE NOT NULL,
                     expires INTEGER NOT NULL,chat INTEGER,code_hash TEXT,attempts INTEGER DEFAULT 0);
@@ -109,7 +109,7 @@ class TelegramSubscriptions:
                     row=db.execute('SELECT * FROM challenges WHERE account=? AND expires>?',(account,now)).fetchone()
                     if row and row['chat'] and row['attempts']<5:
                         if hmac.compare_digest(row['code_hash'],digest(row['nonce']+code)) and not db.execute('SELECT 1 FROM subscriptions WHERE chat=?',(row['chat'],)).fetchone():
-                            db.execute('INSERT INTO subscriptions(account,chat,enabled,cursor) VALUES(?,?,1,?)',(account,row['chat'],cursor))
+                            db.execute('INSERT INTO subscriptions(account,chat,enabled,cursor,types) VALUES(?,?,1,?,?)',(account,row['chat'],cursor,json.dumps(list(TYPES))))
                             db.execute('DELETE FROM challenges WHERE account=?',(account,));valid=True
                         else:
                             db.execute('UPDATE challenges SET attempts=attempts+1 WHERE account=?',(account,))
@@ -184,7 +184,14 @@ class TelegramSubscriptions:
             if not eligible:return
             text='ARES: '+row['kind'].upper()+'\nCluster: '+row['cluster']+'\nWallet: '+row['wallet']
             if row['mint']:text+='\nMint: '+row['mint']
-            if row['amount_sol'] is not None:text+='\nSOL: '+format(row['amount_sol'],'.9g')
+            if row['amount_sol'] is not None:
+                label='Gross observed receipts' if row.get('amount_semantics')=='direct_ingress_gross' else 'Gross observed outflow' if row.get('amount_semantics')=='direct_outflow_gross' else 'SOL'
+                text+='\n'+label+': '+f"{row['amount_sol']:.9f}".rstrip('0').rstrip('.')+' SOL'
+            if row.get('net_amount_sol') is not None:
+                text+='\nObserved net inflow (excluding fees): '+f"{row['net_amount_sol']:.9f}".rstrip('0').rstrip('.')+' SOL'
+            if row['kind'] in ('distribution','accumulation') and row.get('linked_amount_sol') is not None:
+                text+='\nEstablished paths: '+f"{row['linked_amount_sol']:.9f}".rstrip('0').rstrip('.')+' SOL'
+                text+='\nUnclassified paths: '+f"{row['unlinked_amount_sol']:.9f}".rstrip('0').rstrip('.')+' SOL'
             text+='\nFunding evidence is not proof of ownership or fraud.\nhttps://explorer.solana.com/tx/'+row['signature']
             try:self.api.call('sendMessage',{'chat_id':sub['chat'],'text':text,'link_preview_options':{'is_disabled':True}})
             except TelegramFailure as exc:

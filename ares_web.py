@@ -316,6 +316,24 @@ class WebHandler(BaseHTTPRequestHandler):
         if service is None:
             self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.');return None
         store=service.store
+        if path=='/api/history-control':
+            if set(payload)!={'master','action'} or not valid_address(payload.get('master')):
+                raise ValueError('Select a saved master wallet.')
+            if self.server.beta and not self.server.allow_read(self.auth(),'research'):
+                self.error(HTTPStatus.TOO_MANY_REQUESTS,'Too many panel requests. Try again shortly.')
+                return None
+            return service.history.control(payload['master'],payload['action'])
+        if path=='/api/data-management':
+            action=payload.get('action')
+            if action not in ('logs','alerts','dashboard','wallet') or payload.get('confirm') is not True:
+                raise ValueError('Confirm a valid data management action.')
+            expected={'action','confirm','master'} if action=='wallet' else {'action','confirm'}
+            if set(payload)!=expected:
+                raise ValueError('Invalid data management request.')
+            if self.server.beta and not self.server.allow_read(self.auth(),'research'):
+                self.error(HTTPStatus.TOO_MANY_REQUESTS,'Too many panel requests. Try again shortly.')
+                return None
+            return service.clear_panel(action,payload.get('master'))
         if path in ('/api/collections/create','/api/collections/add','/api/collections/remove',
                     '/api/collections/delete','/api/collections/rename'):
             return store.collection_action(path.rsplit('/',1)[1],payload)
@@ -361,6 +379,10 @@ class WebHandler(BaseHTTPRequestHandler):
         if not changed:
             self.error(HTTPStatus.NOT_FOUND,'Wallet not on the watchlist.')
             return None
+        if active:
+            service.history.ensure(address)
+        else:
+            service.history.wake.set()
         service.status.pop(address,None)
         service.log(('Started ' if active else 'Paused ')+address[:8])
         return {'ok':True}

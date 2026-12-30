@@ -110,7 +110,10 @@ class SequentialTests(unittest.TestCase):
     alerts=self.alerts()
     self.assertEqual(len(alerts),2)
     self.assertEqual([r['distribution_mode'] for r in alerts],['sequential','sequential'])
-    self.assertEqual([r['detected_at'] for r in alerts],[self.base+68,self.base+415])
+    self.assertEqual([r['detected_at'] for r in alerts],[self.base+68,self.base+475])
+    # The first episode includes later direct legs; a second alert requires new evidence.
+    self.assertEqual([r['amount_sol'] for r in alerts],[6,3])
+    self.assertEqual([r['transfer_count'] for r in alerts],[6,3])
  def test_unknown_same_slot_order_not_inferred(self):
     for i,w in enumerate(WALLETS[:3]):
         stamp=self.base+i*30

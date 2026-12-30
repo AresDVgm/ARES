@@ -100,27 +100,238 @@ def _pubkey(raw, keys):
     return raw if isinstance(raw, str) else None
 
 
+NATIVE_MINT = "So11111111111111111111111111111111111111112"
+NATIVE_TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+COMPUTE_BUDGET = "ComputeBudget111111111111111111111111111111"
+ASSOCIATED_TOKEN = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+
+
+def _address58(binary):
+    number = int.from_bytes(binary, "big")
+    chars = []
+    while number:
+        number, residue = divmod(number, 58)
+        chars.append(BASE58[residue])
+    return "1" * (len(binary) - len(binary.lstrip(b"\0"))) + "".join(reversed(chars))
+
+
+def _native_instruction(ix, keys):
+    program = _pubkey(ix.get("programId", ix.get("programIdIndex")), keys)
+    parsed = ix.get("parsed")
+    parsed = parsed if isinstance(parsed, dict) else {}
+    fields = parsed.get("info")
+    fields = fields if isinstance(fields, dict) else {}
+    kind = parsed.get("type")
+    if program not in {SYSTEM, NATIVE_TOKEN}:
+        return program, kind, fields
+    # Yellowstone retains compiled data even when its parsed token fields are partial.
+    raw58 = ix.get("data")
+    if not isinstance(raw58, str) or not raw58 or len(raw58) > 256:
+        return program, kind, fields
+    try:
+        raw = _b58(raw58)
+    except ValueError:
+        return program, kind, fields
+    accounts = [_pubkey(account, keys) for account in ix.get("accounts") or []]
+    if program == SYSTEM and len(accounts) >= 2:
+        tag = int.from_bytes(raw[:4], "little")
+        if tag == 2 and len(raw) == 12:
+            return program, "transfer", dict(source=accounts[0], destination=accounts[1],
+                                             lamports=int.from_bytes(raw[4:], "little"))
+        if tag == 0 and len(raw) == 52:
+            return program, "createAccount", dict(source=accounts[0], newAccount=accounts[1],
+                lamports=int.from_bytes(raw[4:12], "little"), space=int.from_bytes(raw[12:20], "little"),
+                owner=_address58(raw[20:]))
+        if tag == 3 and len(raw) >= 92:
+            seed_size = int.from_bytes(raw[36:44], "little")
+            end = 44 + seed_size
+            if seed_size <= 32 and len(raw) == end + 48:
+                base = _address58(raw[4:36])
+                if base == accounts[0] or len(accounts) >= 3 and base == accounts[2]:
+                    try:
+                        seed = raw[44:end].decode("utf-8")
+                    except UnicodeDecodeError:
+                        return program, kind, fields
+                    return program, "createAccountWithSeed", dict(source=accounts[0], newAccount=accounts[1],
+                        base=base, seed=seed, lamports=int.from_bytes(raw[end:end+8], "little"),
+                        space=int.from_bytes(raw[end+8:end+16], "little"), owner=_address58(raw[end+16:]))
+    if program == NATIVE_TOKEN and accounts:
+        if raw == b"\x11":
+            return program, "syncNative", dict(account=accounts[0])
+        if raw == b"\x01" and len(accounts) >= 3:
+            return program, "initializeAccount", dict(account=accounts[0], mint=accounts[1], owner=accounts[2])
+        if len(accounts) >= 2 and len(raw) == 33 and raw[0] in (16, 18):
+            return program, "initializeAccount", dict(account=accounts[0], mint=accounts[1], owner=_address58(raw[1:]))
+        if raw == b"\x09" and len(accounts) == 3:
+            return program, "closeAccount", dict(account=accounts[0], destination=accounts[1], owner=accounts[2])
+    return program, kind, fields
+
+
+def _signed_transfer(fields, signers):
+    sender, recipient = fields.get("source"), fields.get("destination")
+    lamports = fields.get("lamports")
+    if (type(lamports) is int and 0 < lamports < 2**64 and sender != recipient
+            and valid_address(sender) and sender in signers and valid_address(recipient)):
+        return sender, recipient, lamports
+    return None
+
+
+def _native_balances(meta, keys, signers):
+    before, after, fee = meta.get("preBalances"), meta.get("postBalances"), meta.get("fee")
+    if (not keys or len(set(keys)) != len(keys) or keys[0] not in signers
+            or not isinstance(before, list) or not isinstance(after, list)
+            or len(before) != len(keys) or len(after) != len(keys)
+            or type(fee) is not int or fee < 0
+            or any(type(n) is not int or not 0 <= n < 2**64 for n in before + after)):
+        return None
+    if sum(before) - sum(after) != fee:
+        return None
+    return dict(zip(keys, before)), dict(zip(keys, after)), fee
+
+
+def _temporary_payments(meta, keys, signers, instructions):
+    balances = _native_balances(meta, keys, signers)
+    if balances is None:
+        return None
+    before, after, fee = balances
+    # An SPL trade, rent deposit, or existing token account is not a wallet funding leg.
+    if meta.get("preTokenBalances") or meta.get("postTokenBalances"):
+        return None
+    if "preTokenBalances" not in meta or "postTokenBalances" not in meta:
+        return None
+    transfers, accounts = [], {}
+    has_extension = False
+    programs = {_pubkey(ix.get("programId", ix.get("programIdIndex")), keys) for _, ix in instructions}
+    if programs & {PUMP, PUMP_SWAP}:
+        return None
+    for ordinal, (is_outer, ix) in enumerate(instructions):
+        program, kind, fields = _native_instruction(ix, keys)
+        if program == COMPUTE_BUDGET:
+            continue
+        if program == SYSTEM and kind in {"transfer", "transferWithSeed"}:
+            transfer = _signed_transfer(fields, signers)
+            if transfer is None:
+                return None
+            transfers.append((ordinal, transfer))
+            has_extension |= not is_outer
+            continue
+        if program == SYSTEM and kind in {"createAccount", "createAccountWithSeed"}:
+            account, sender, lamports = (fields.get(k) for k in ("newAccount", "source", "lamports"))
+            base = fields.get("base") if kind == "createAccountWithSeed" else account
+            if (not valid_address(account) or account == sender or account in accounts or sender not in signers
+                    or base not in signers or before.get(account) != 0 or after.get(account) != 0
+                    or fields.get("owner") != NATIVE_TOKEN or fields.get("space") != 165
+                    or type(lamports) is not int or not 0 < lamports < 2**64):
+                return None
+            if kind == "createAccountWithSeed":
+                seed = fields.get("seed")
+                if not isinstance(seed, str) or not valid_address(base):
+                    return None
+                try:
+                    seed_bytes = seed.encode("utf-8")
+                except UnicodeEncodeError:
+                    return None
+                if len(seed_bytes) > 32 or _address58(hashlib.sha256(_b58(base) + seed_bytes + _b58(NATIVE_TOKEN)).digest()) != account:
+                    return None
+            accounts[account] = [ordinal, sender, None, lamports, None, None]
+            continue
+        if program == NATIVE_TOKEN and kind in {"initializeAccount", "initializeAccount2", "initializeAccount3"}:
+            account = fields.get("account")
+            lifecycle = accounts.get(account)
+            owner = fields.get("owner")
+            if (lifecycle is None or lifecycle[4] is not None or lifecycle[5] is not None
+                    or fields.get("mint") != NATIVE_MINT or owner not in signers):
+                return None
+            lifecycle[2] = owner
+            lifecycle[4] = ordinal
+            continue
+        if program == NATIVE_TOKEN and kind == "syncNative":
+            lifecycle = accounts.get(fields.get("account"))
+            if lifecycle is None or lifecycle[4] is None or lifecycle[5] is not None:
+                return None
+            continue
+        if program == NATIVE_TOKEN and kind == "closeAccount":
+            lifecycle = accounts.get(fields.get("account"))
+            recipient = fields.get("destination")
+            if (lifecycle is None or lifecycle[4] is None or lifecycle[5] is not None
+                    or fields.get("owner") != lifecycle[2] or not valid_address(recipient)):
+                return None
+            lifecycle[5] = (ordinal, recipient)
+            continue
+        # A wrapper may invoke a System payment by CPI; no unexplained inner instruction is accepted.
+        if (is_outer and valid_address(program) and program not in {SYSTEM, ASSOCIATED_TOKEN, *TOKEN_PROGRAMS}
+                and ordinal+1 < len(instructions) and not instructions[ordinal+1][0]):
+            continue
+        return None
+    collapsed = []
+    remaining = []
+    for ordinal, (sender, recipient, lamports) in transfers:
+        if sender in accounts:
+            return None
+        if recipient in accounts:
+            lifecycle = accounts[recipient]
+            if lifecycle[5] is None or not lifecycle[0] < ordinal < lifecycle[5][0] or sender != lifecycle[1]:
+                return None
+            lifecycle[3] += lamports
+        else:
+            remaining.append((ordinal, (sender, recipient, lamports)))
+    for account, (created, sender, authority, lamports, initialized, closed) in accounts.items():
+        if closed is None or initialized is None or closed[1] in accounts or closed[1] in programs:
+            return None
+        if closed[1] != sender:
+            collapsed.append((closed[0], (sender, closed[1], lamports)))
+    if not accounts and not has_extension:
+        return None
+    expected = Counter({keys[0]: -fee})
+    for ordinal, (sender, recipient, lamports) in remaining + collapsed:
+        if sender not in before or recipient not in before or recipient in programs or lamports >= 2**64:
+            return None
+        expected[sender] -= lamports
+        expected[recipient] += lamports
+    if any(after[key] - before[key] != expected[key] for key in keys):
+        return None
+    return sorted(remaining + collapsed)
+
+
+def _transfer_record(ordinal, transfer):
+    sender, recipient, lamports = transfer
+    return dict(wallet=sender, to=recipient, amount_sol=lamports / 1e9, ordinal=ordinal)
+
+
+def _token_accounts(meta, keys, decoded):
+    accounts = {_pubkey(row.get("accountIndex"), keys)
+                for side in ("preTokenBalances", "postTokenBalances") for row in meta.get(side) or []
+                if isinstance(row, dict)}
+    for _, _, program, kind, fields in decoded:
+        if program == SYSTEM and kind in {"createAccount", "createAccountWithSeed"} and fields.get("owner") in TOKEN_PROGRAMS:
+            accounts.add(fields.get("newAccount"))
+        elif program in TOKEN_PROGRAMS and kind in {"initializeAccount", "initializeAccount2", "initializeAccount3", "syncNative", "closeAccount"}:
+            accounts.add(fields.get("account"))
+        elif program == ASSOCIATED_TOKEN and kind in {"create", "createIdempotent"}:
+            accounts.add(fields.get("account"))
+    accounts.discard(None)
+    return accounts
+
+
 def read_transfers(tx):
     context = _context(tx)
     if context is None:
         return []
-    _, keys, signers, instructions = context
+    meta, keys, signers, instructions = context
+    extended = _temporary_payments(meta, keys, signers, instructions)
+    if extended is not None:
+        return [dict(_transfer_record(ordinal, transfer), lamports=transfer[2]) for ordinal, transfer in extended]
+    decoded = [(ordinal, is_outer, *_native_instruction(ix, keys))
+               for ordinal, (is_outer, ix) in enumerate(instructions)]
+    token_accounts = _token_accounts(meta, keys, decoded)
     evidence = []
-    for ordinal, (is_outer, ix) in enumerate(instructions):
-        if not is_outer or _pubkey(ix.get("programId", ix.get("programIdIndex")), keys) != SYSTEM:
-            continue
-        parsed = ix.get("parsed") or {}
-        if parsed.get("type") not in {"transfer", "transferWithSeed"}:
-            continue
-        fields = parsed.get("info") or {}
-        sender, recipient = fields.get("source"), fields.get("destination")
-        lamports = fields.get("lamports")
-        if (type(lamports) is int and 0 < lamports < 2**64 and sender != recipient
-                and valid_address(sender) and sender in signers and valid_address(recipient)):
-            evidence.append({
-                "wallet": sender, "to": recipient, "amount_sol": lamports / 1e9,
-                "ordinal": ordinal,
-            })
+    for ordinal, is_outer, program, kind, fields in decoded:
+        if is_outer and program == SYSTEM and kind in {"transfer", "transferWithSeed"}:
+            transfer = _signed_transfer(fields, signers)
+            # Keep raw rent/wrap deposits out of the wallet graph if a complete
+            # lifecycle could not be reconciled. The destination is a token account.
+            if transfer is not None and transfer[1] not in token_accounts:
+                evidence.append(_transfer_record(ordinal, transfer))
     return evidence
 
 

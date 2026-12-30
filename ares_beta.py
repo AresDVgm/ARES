@@ -14,10 +14,13 @@ import sqlite3
 import threading
 import time
 from contextlib import closing
+from itertools import zip_longest
 from urllib.parse import urlsplit
 
 from ares_web import PasswordGate, WebServer, SESSION_SECONDS
 from web_runtime import Monitor, Rpc
+from web_pool import verified_pump
+from web_stream import transaction_keys
 from web_store import WatchStore
 from beta_telegram import TelegramSubscriptions
 from personal_bots import PersonalBotSubscriptions
@@ -192,6 +195,8 @@ class TenantMonitors:
         self.monitors={}
         self.closed=False
         self.routes={}
+        self.wallet_routes={}
+        self.control_routes={}
         self.yellowstone=None
         if yellowstone_token and not offline:
             from web_yellowstone import YellowstoneFeed
@@ -205,17 +210,38 @@ class TenantMonitors:
         for monitor in monitors:
             for watch in monitor.store.watches():
                 if watch['active']:routes.setdefault(watch['address'],[])
-        for monitor in monitors:
-            for address in monitor.stream_wallets():
-                routes.setdefault(address,[]).append(monitor)
+        # Keep each tenant's root first; allocate the remaining stream slots by rank across tenants.
+        ranked=[tuple(dict.fromkeys(monitor.stream_wallets())) for monitor in monitors]
+        for column in zip_longest(*ranked):
+            for monitor,address in zip(monitors,column):
+                if address is not None:
+                    routes.setdefault(address,[]).append(monitor)
+        wallet_routes={address:list(owners) for address,owners in routes.items()}
+        control_routes={}
+        # Control PDAs are lower-priority subscriptions; all target-wallet slots remain first.
+        controls=[tuple(dict.fromkeys(monitor.stream_controls())) for monitor in monitors]
+        for column in zip_longest(*controls):
+            for monitor,address in zip(monitors,column):
+                if address is not None:
+                    control_routes.setdefault(address,[]).append(monitor)
+                    owners=routes.setdefault(address,[])
+                    if monitor not in owners:
+                        owners.append(monitor)
         with self.lock:
             self.routes=routes
+            self.wallet_routes=wallet_routes
+            self.control_routes=control_routes
         return tuple(routes)
 
     def dispatch_yellowstone(self,signature,tx):
-        keys={row['pubkey'] for row in tx['transaction']['message']['accountKeys']}
+        keys=transaction_keys(tx)
         with self.lock:
-            monitors={monitor for key in keys for monitor in self.routes.get(key,())}
+            monitors={monitor for key in keys for monitor in self.wallet_routes.get(key,())}
+            controls={monitor for key in keys for monitor in self.control_routes.get(key,())}-monitors
+        # An authority-only reference never consumes a wallet ingestion slot unless it contains
+        # a real canonical pool migration; ordinary pool traffic has no subscribed address.
+        if controls and any(event['kind']=='migration' for event in verified_pump(tx)):
+            monitors.update(controls)
         for monitor in monitors:
             monitor.enqueue_yellowstone(signature,tx)
 

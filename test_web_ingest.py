@@ -142,11 +142,13 @@ class IngestTests(unittest.TestCase):
                        'pool','sig-3',3,0,0))
         rpc=RpcFixture([entry(i) for i in range(15,-1,-1)])
         monitor=Monitor(self.store,rpc,offline=True)
-        for _ in range(10):
-            if monitor.poll_wallet(MASTER,'pool')=='running':
-                break
-        self.assertEqual(self.store.cursor(MASTER,'pool'),'sig-15')
-        self.assertEqual([r['signature'] for r in self.ingested],[f'sig-{i}' for i in range(3,16)])
+        self.assertEqual(monitor.poll_wallet(MASTER,'pool'),'token_traffic_isolated')
+        self.assertIsNone(self.store.cursor(MASTER,'pool'))
+        self.assertEqual(self.ingested,[])
+        self.assertEqual(rpc.requests,[])
+        # The exact legacy migration checkpoint remains evidence, not the launch or a pool cursor.
+        self.assertEqual(self.store.rows("SELECT pool_signature,pool_slot,pool_verified FROM launches WHERE master=?",(MASTER,)),
+                         [dict(pool_signature='sig-3',pool_slot=3,pool_verified=0)])
 
     def test_exact_same_slot_order_and_failed_then_missing(self):
         rpc = RpcFixture([entry(2, 1), entry(1, 1), entry(3, 1, True), entry(0)],
@@ -192,7 +194,7 @@ class IngestTests(unittest.TestCase):
             {'signature':'sig-2','slot':2,'ts':100,'tx_index':1},
         ])
         self.assertEqual(self.store.ingest.call_args.args[3],
-                         [{'kind':'launch'}, {'kind':'migration'}])
+                         [{'kind':'launch'}])
         self.assertEqual(self.store.cursor(MASTER, MASTER), 'sig-0')
 
     def test_v1_rpc_options_and_unknown_version_retains_cursor(self):

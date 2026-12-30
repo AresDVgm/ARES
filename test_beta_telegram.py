@@ -57,3 +57,20 @@ class TelegramTests(unittest.TestCase):
         self.now+=3;self.service.delivery(self.ids[0]);self.assertEqual(self.api.sent[-1]['chat_id'],123)
         self.service.delivery(self.ids[0]);self.service.delivery(self.ids[1]);self.assertEqual(len(self.api.sent),2)
         self.request('settings',{'enabled':False,'types':['launch']},self.a);self.emit(self.ids[0],MASTER,'disabled');self.service.delivery(self.ids[0]);self.assertEqual(len(self.api.sent),2)
+
+    def test_accumulation_delivered_only_to_subscriber_with_volume_split(self):
+        self.enable();self.bind(self.a,123);self.bind(self.b,456)
+        status,settings,_=self.request('settings',{'enabled':True,'types':['accumulation']},self.a)
+        self.assertEqual(status,200);self.assertEqual(settings['types'],['accumulation'])
+        self.api.sent.clear()
+        store=self.base.tenant.get(self.ids[0]).store
+        store.add_watch(MASTER,'fixture');store.toggle(MASTER,True)
+        with store.write() as db:
+            store._emit(db,'acc-signal','accumulation',{'ts':self.now,'signature':'fixture-signature'},MASTER,
+                {'wallet':MASTER,'amount_sol':4.5,'linked_amount_sol':1.5,'unlinked_amount_sol':3.0,'sender_count':3},False)
+        self.service.delivery(self.ids[0]);self.service.delivery(self.ids[1]);self.service.delivery(self.ids[0])
+        self.assertEqual(len(self.api.sent),1)
+        self.assertEqual(self.api.sent[0]['chat_id'],123)
+        self.assertIn('ACCUMULATION',self.api.sent[0]['text'])
+        self.assertIn('Established paths: 1.5 SOL',self.api.sent[0]['text'])
+        self.assertIn('Unclassified paths: 3 SOL',self.api.sent[0]['text'])

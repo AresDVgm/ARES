@@ -1,9 +1,76 @@
 """Optional Helius stream. RPC remains authoritative for durable recovery."""
 from collections import OrderedDict
 import json
+import queue
 import threading
 import time
 from urllib.parse import urlparse
+
+from web_chain import PUMP, PUMP_SWAP
+
+
+def transaction_keys(tx):
+    keys = (tx.get("transaction") or {}).get("message", {}).get("accountKeys", ())
+    addresses = (row.get("pubkey") if isinstance(row, dict) else row for row in keys)
+    return {address for address in addresses if isinstance(address, str)}
+
+
+def is_pump_transaction(tx):
+    # Routing hint only; the transaction parser still verifies the actual instructions.
+    return bool(transaction_keys(tx) & {PUMP, PUMP_SWAP})
+
+
+class PriorityInbox:
+    """Bounded stream inbox; three pump hints per ordinary hint when both are waiting."""
+    def __init__(self, maxsize):
+        self.maxsize = maxsize
+        self.reserve = max(1, maxsize // 4)
+        self.pump = OrderedDict()
+        self.ordinary = OrderedDict()
+        self.condition = threading.Condition()
+        self.streak = 0
+
+    def qsize(self):
+        with self.condition:
+            return len(self.pump) + len(self.ordinary)
+
+    def put_nowait(self, pair):
+        signature, tx = pair
+        with self.condition:
+            lane = self.pump if is_pump_transaction(tx) else self.ordinary
+            other = self.ordinary if lane is self.pump else self.pump
+            if signature in lane:
+                previous = lane[signature]
+                if previous.get('blockTime') is None and tx.get('blockTime') is not None:
+                    lane[signature] = dict(tx, streamReceivedAt=previous.get('streamReceivedAt',tx.get('streamReceivedAt')))
+                return False
+            if signature in other:
+                return False
+            size = len(self.pump) + len(self.ordinary)
+            if size >= self.maxsize or len(lane) >= self.maxsize - self.reserve:
+                raise queue.Full
+            lane[signature] = tx
+            self.condition.notify()
+            return True
+
+    def get(self, timeout=0):
+        with self.condition:
+            if not self.condition.wait_for(lambda: self.pump or self.ordinary, timeout=timeout):
+                raise queue.Empty
+            if self.pump and (self.streak < 3 or not self.ordinary):
+                self.streak = min(3, self.streak + 1)
+                return self.pump.popitem(last=False)
+            self.streak = 0
+            return self.ordinary.popitem(last=False)
+
+    def take(self, limit):
+        batch = []
+        for _ in range(limit):
+            try:
+                batch.append(self.get())
+            except queue.Empty:
+                break
+        return batch
 
 
 def subscription(addresses):
@@ -41,13 +108,11 @@ class HeliusStream:
         self.wake_event, self.stop_event, self.log = wake_event, stop_event, log
         self.lock = threading.Lock()
         self.hints = OrderedDict()
-        self.pending = OrderedDict()
+        self.pending = PriorityInbox(1024)
         self.status = 'configured'
 
     def take_pending(self, limit):
-        with self.lock:
-            return [(signature, self.pending.pop(signature))
-                    for signature in list(self.pending)[:limit]]
+        return self.pending.take(limit)
 
     def hint(self, signature):
         with self.lock:
@@ -117,15 +182,16 @@ class HeliusStream:
                     if hint is None:
                         continue
                     signature, transaction = hint
+                    transaction["streamReceivedAt"] = time.time()
                     with self.lock:
                         self.hints[signature] = transaction
                         self.hints.move_to_end(signature)
-                        self.pending[signature] = transaction
-                        self.pending.move_to_end(signature)
-                        if len(self.pending) > 1024:
-                            self.pending.popitem(last=False)
                         if len(self.hints) > 1024:
                             self.hints.popitem(last=False)
+                    try:
+                        self.pending.put_nowait((signature, transaction))
+                    except queue.Full:
+                        self.log("Stream inbox full; RPC recovery remains active.", "warning", throttle=30)
                     self.wake_event.set()
             except Exception:
                 self.status = "reconnecting"

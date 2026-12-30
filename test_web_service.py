@@ -1,4 +1,3 @@
-from test_registry_helpers import fixture_registry
 import http.client
 from contextlib import closing
 import json
@@ -12,12 +11,14 @@ import unittest
 from ares_web import PasswordGate, WebServer
 from web_store import WatchStore
 from web_runtime import Monitor,Rpc
+from web_pool import canonical_pool,WSOL
+from test_registry_helpers import fixture_registry
 
 A='So11111111111111111111111111111111111111112'
 B='11111111111111111111111111111111'
 C='Vote111111111111111111111111111111111111111'
 M='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA'
-POOL='ComputeBudget111111111111111111111111111111'
+POOL=canonical_pool(M)
 OTHER_POOL='SysvarC1ock11111111111111111111111111111111'
 
 
@@ -51,7 +52,7 @@ class WebStoreTests(unittest.TestCase):
         self.assertEqual(self.store.ingest(A,tx(12),[],[trade('buy')]),1)
         self.assertEqual(self.store.ingest(A,tx(13),[],[trade('buy')]),0)
         self.assertEqual(self.store.ingest(A,tx(14),[],[trade('sell','PumpSwap',OTHER_POOL)]),0)
-        self.assertEqual(self.store.ingest(A,tx(15),[],[trade('migration',pool=POOL)]),0)
+        self.assertEqual(self.store.ingest(A,tx(15),[],[dict(trade('migration',pool=POOL),pool_verified=True,quote_mint=WSOL)]),0)
         self.assertEqual(self.store.ingest(A,tx(16),[],[trade('sell','PumpSwap',OTHER_POOL)]),0)
         self.assertEqual(self.store.ingest(A,tx(17),[],[trade('sell','PumpSwap',POOL)]),1)
         self.assertEqual(self.store.ingest(A,tx(17),[],[trade('sell','PumpSwap',POOL)]),0)
@@ -140,13 +141,14 @@ class WebStoreTests(unittest.TestCase):
         now=int(time.time())-17
         for i,(target,amount) in enumerate([(B,1),(M,2),(POOL,3),(B,4),(OTHER_POOL,.00009)]):
             self.store.ingest(A,tx(i+1,ts=now+i),[{'wallet':A,'to':target,'amount_sol':amount,'ordinal':0}],[],telegram=True)
-        self.assertEqual(self.store.flush_distributions(now=now+14,telegram=True),0)
-        self.assertEqual(self.store.flush_distributions(now=now+15,telegram=True),1)
+        # Emit once after the third qualifying recipient, without waiting for the burst to mature.
+        self.assertEqual(self.store.flush_distributions(now=now+14,telegram=True),1)
+        self.assertEqual(self.store.flush_distributions(now=now+15,telegram=True),0)
         self.assertEqual(self.store.flush_distributions(now=now+60,telegram=True),0)
         state=self.store.state(0)
         event=state['events'][0]
         self.assertEqual((event['kind'],event['amount_sol'],event['recipient_count'],event['transfer_count']),
-                         ('distribution',10,3,4))
+                         ('distribution',10.00009,4,5))
         self.assertEqual(self.store.claim_telegram()['kind'],'distribution')
         self.assertEqual(len([r for r in state['events'] if r['kind']=='sol' and not r['live']]),5)
 

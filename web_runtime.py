@@ -13,7 +13,10 @@ from urllib.parse import urlparse
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 from web_chain import read_transfers, parse_pump
-from web_stream import HeliusStream
+from web_stream import HeliusStream, PriorityInbox, is_pump_transaction, transaction_keys
+from web_history import HistoryScan, HistoryBusy
+from web_migration import MigrationControl
+from web_pool import verified_pump
 
 
 class RpcFailure(Exception):
@@ -44,6 +47,14 @@ class Rpc:
         self.choice=0
         self.cooldown={}
         self.history_retry_at=0.0
+        self.history_gate=threading.Lock()
+        self.history_next=0.0
+        self.background_lock=threading.Lock()
+        self.background_waiting={'history':0.0,'control':0.0}
+        self.control_streak=0
+        self.public_cache=OrderedDict()
+        self.public_cache_lock=threading.Lock()
+        self.public_inflight={}
 
     def _reserve(self,tried):
         rejected=set()
@@ -74,6 +85,106 @@ class Rpc:
             diagnostic=f'JSON-RPC {code}' if type(code) is int else 'invalid response'
             raise RpcFailure(f'{method}: {diagnostic}')
         return payload['result']
+
+    def _background_request(self,lane,request,*args):
+        # Both background lanes share the existing RPC allowance. A pending migration gets
+        # three slots per historical slot when both are busy; live requests use neither gate.
+        now=time.monotonic()
+        with self.background_lock:
+            self.background_waiting[lane]=now+max(2,self.interval*4)
+            other='history' if lane=='control' else 'control'
+            if self.background_waiting[other]>now and ((lane=='control' and self.control_streak>=3) or
+                    (lane=='history' and self.control_streak<3)):
+                raise HistoryBusy
+        if not self.history_gate.acquire(blocking=False):
+            raise HistoryBusy
+        try:
+            if time.monotonic()<self.history_next:
+                raise HistoryBusy
+            with self.background_lock:
+                self.background_waiting[lane]=0
+                self.control_streak=min(3,self.control_streak+1) if lane=='control' else 0
+            try:
+                return request(*args)
+            finally:
+                self.history_next=time.monotonic()+max(.25,self.interval*3)
+        finally:
+            self.history_gate.release()
+
+    def history_request(self,request,*args):
+        return self._background_request('history',request,*args)
+
+    def control_request(self,request,*args):
+        return self._background_request('control',request,*args)
+
+    def remember_transaction(self, signature, tx):
+        # Public chain payloads only; no watch or tenant state enters this shared cache.
+        if (isinstance(tx,dict) and (tx.get('transaction') or {}).get('signatures',[None])[0]==signature and
+            tx.get('version','legacy') in ('legacy',0,1)):
+            with self.public_cache_lock:
+                self.public_cache[signature]=tx
+                self.public_cache.move_to_end(signature)
+                while len(self.public_cache)>2048:
+                    self.public_cache.popitem(last=False)
+
+    def transaction(self,signature,*,history=False,control=False):
+        while True:
+            with self.public_cache_lock:
+                if signature in self.public_cache:
+                    self.public_cache.move_to_end(signature)
+                    return self.public_cache[signature]
+                pending=self.public_inflight.get(signature)
+                if pending is None:
+                    pending=threading.Event()
+                    self.public_inflight[signature]=pending
+                    break
+            if history:
+                raise HistoryBusy
+            if not pending.wait(12):
+                raise RpcFailure('getTransaction: shared request timed out')
+        try:
+            params=[signature,{'encoding':'jsonParsed','maxSupportedTransactionVersion':1,'commitment':'confirmed'}]
+            tx=(self.control_request(self.call,'getTransaction',params) if control else
+                self.history_request(self.call,'getTransaction',params) if history else self.call('getTransaction',params))
+            if tx is not None:
+                self.remember_transaction(signature,tx)
+            return tx
+        finally:
+            with self.public_cache_lock:
+                self.public_inflight.pop(signature,None)
+                pending.set()
+
+    def history_window(self,address,lower,upper,cursor,limit):
+        return self.history_request(self._history_window,address,lower,upper,cursor,limit)
+
+    def _history_window(self,address,lower,upper,cursor,limit):
+        hosts={'mainnet.helius-rpc.com','rpc.helius.xyz'}
+        # A filtered pagination token remains provider-local. One endpoint serves the whole window;
+        # if it fails, standard RPC starts its own pagination, never reuses that token.
+        eligible=[url for url in self.primary if urlparse(url).hostname in hosts]
+        if not eligible or self.history_retry_at>time.monotonic():
+            return None
+        url=self._reserve(set(self.urls)-{eligible[0]})
+        if url is None:
+            return None
+        options={'transactionDetails':'full','encoding':'jsonParsed','maxSupportedTransactionVersion':1,
+                 'commitment':'confirmed','sortOrder':'asc','limit':limit,
+                 'filters':{'blockTime':{'gte':lower,'lte':upper},'status':'succeeded','tokenAccounts':'none'}}
+        if cursor:
+            options['paginationToken']=cursor
+        try:
+            return self._request(url,'getTransactionsForAddress',[address,options])
+        except (RpcFailure,URLError,TimeoutError,ValueError,OSError) as exc:
+            with self.lock:
+                if isinstance(exc,HTTPError) and exc.code==429:
+                    retry=exc.headers.get('Retry-After','') if exc.headers else ''
+                    seconds=min(300,max(1,int(retry))) if retry.isascii() and retry.isdigit() and len(retry)<8 else 30
+                    for endpoint in self.urls:
+                        if urlparse(endpoint).hostname==urlparse(url).hostname:
+                            self.cooldown[endpoint]=max(self.cooldown.get(endpoint,0),time.monotonic()+seconds)
+                else:
+                    self.history_retry_at=time.monotonic()+60
+            return None
 
     def helius_history(self, address, lower_slot, upper_slot, limit=100):
         # The proprietary method never goes to a standard RPC fallback.
@@ -152,10 +263,19 @@ class Monitor:
         self.log_times={}
         self.status={}
         self.cache=OrderedDict()
+        self.cache_lock=threading.RLock()
+        self.block_times=OrderedDict()
+        self.urgent_until={}
+        self.priority_cache={}
+        self.urgent_lock=threading.Lock()
+        self.stream_delays={lane:deque(maxlen=1024) for lane in ("pump","ordinary")}
+        self.delay_lock=threading.Lock()
         self.round_robin={}
         self.address_status={}
         self.lookup_slots=threading.BoundedSemaphore(2)
         self.worker=None
+        self.flow_worker=None
+        self.flow_wake=threading.Event()
         self.delivery=None
         self.block_orders=OrderedDict()
         self.history_stats={'pages':0,'records':0,'estimated_credits':0,'matched':0,'fallbacks':0}
@@ -164,12 +284,14 @@ class Monitor:
         self.history_round_robin={}
         self.stream_wake=threading.Event()
         self.stream_thread=None
+        self.stream_ingest_thread=None
+        self.stream_ingest_wake=threading.Event()
         self.yellowstone_feed=None
-        self.yellowstone_queue=queue.Queue(maxsize=512)
+        self.yellowstone_queue=PriorityInbox(512)
         self.yellowstone_worker=None
         self.yellowstone_stats={'queued':0,'ingested':0,'deferred':0,'overflow':0}
         stream_url=os.environ.get('ARES_STREAM_URL','').strip()
-        self.stream=(HeliusStream(stream_url,self.stream_addresses,self.stream_wake,
+        self.stream=(HeliusStream(stream_url,self.stream_addresses,self.stream_ingest_wake,
                                   self.stop_event,self.log) if stream_url and not offline else None)
         with store.write() as db:
             db.executescript('''
@@ -190,6 +312,13 @@ class Monitor:
                     PRIMARY KEY(master,address,signature));
                 CREATE INDEX IF NOT EXISTS ingest_replay
                     ON ingest_backlog(master,address,slot,seq);
+                CREATE TABLE IF NOT EXISTS retired_token_backlog(
+                    master TEXT NOT NULL,address TEXT NOT NULL,signature TEXT NOT NULL,slot INTEGER NOT NULL,
+                    seq INTEGER NOT NULL,failed INTEGER NOT NULL,block_time INTEGER,retired_at INTEGER NOT NULL,
+                    reason TEXT NOT NULL,PRIMARY KEY(master,address,signature));
+                CREATE TABLE IF NOT EXISTS retired_token_scans(
+                    master TEXT NOT NULL,address TEXT NOT NULL,scan_json TEXT NOT NULL,retired_at INTEGER NOT NULL,
+                    reason TEXT NOT NULL,PRIMARY KEY(master,address));
             ''')
             scan_columns={r[1] for r in db.execute('PRAGMA table_info(ingest_scan)')}
             if 'initial_anchor' not in scan_columns:
@@ -201,6 +330,50 @@ class Monitor:
             columns={r[1] for r in db.execute('PRAGMA table_info(ingest_backlog)')}
             if 'block_time' not in columns:
                 db.execute('ALTER TABLE ingest_backlog ADD COLUMN block_time INTEGER')
+        self.history=HistoryScan(self)
+        self.migrations=MigrationControl(self)
+        self._retire_token_scans()
+
+    def _wallet_addresses(self,master):
+        known=self.store.known_wallets(master)
+        # A proven token mint or canonical program PDA is not a wallet, even if a SOL
+        # edge to it exists. Preserve that edge and every retained cursor as evidence.
+        token_roles={row['address'] for row in self.store.rows("""SELECT mint AS address FROM launches WHERE master=?
+            UNION SELECT pool FROM launches WHERE master=? AND pool_verified=1 AND pool IS NOT NULL""",(master,master))}
+        return [address for address in known if address==master or address not in token_roles]
+
+    def _token_scope(self,master,address):
+        if address==master or address in self._wallet_addresses(master):
+            return False
+        return bool(self.store.rows("""SELECT 1 FROM launches WHERE master=? AND (mint=? OR pool=?)
+            UNION SELECT 1 FROM migrations WHERE master=? AND pool=?""",(master,address,address,master,address)))
+
+    def _retire_token_scans(self):
+        rows=self.store.rows("""WITH tokens AS (
+            SELECT master,mint AS address FROM launches UNION SELECT master,pool FROM launches WHERE pool IS NOT NULL
+            UNION SELECT master,pool FROM migrations)
+            SELECT t.master,t.address FROM tokens t WHERE EXISTS(SELECT 1 FROM ingest_scan s
+                WHERE s.master=t.master AND s.address=t.address) OR EXISTS(SELECT 1 FROM ingest_backlog b
+                WHERE b.master=t.master AND b.address=t.address)""")
+        targets=[(row['master'],row['address']) for row in rows
+                 if self._token_scope(row['master'],row['address'])]
+        if not targets:
+            return
+        now=int(time.time())
+        with self.store.write() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for master,address in targets:
+                scan=db.execute("SELECT * FROM ingest_scan WHERE master=? AND address=?",(master,address)).fetchone()
+                if scan:
+                    db.execute("INSERT OR REPLACE INTO retired_token_scans VALUES(?,?,?,?,?)",
+                               (master,address,json.dumps(dict(scan),separators=(',',':')),now,'wallet_scope_only'))
+                db.execute("""INSERT OR IGNORE INTO retired_token_backlog(master,address,signature,slot,seq,failed,
+                    block_time,retired_at,reason) SELECT master,address,signature,slot,seq,failed,block_time,?,?
+                    FROM ingest_backlog WHERE master=? AND address=?""",(now,'wallet_scope_only',master,address))
+                db.execute("DELETE FROM ingest_backlog WHERE master=? AND address=?",(master,address))
+                db.execute("DELETE FROM ingest_scan WHERE master=? AND address=?",(master,address))
+        for master,address in targets:
+            self.address_status.pop((master,address),None)
 
     def log(self, message, level='info', *, throttle=0):
         with self.log_lock:
@@ -218,11 +391,17 @@ class Monitor:
         if not self.rpc.urls:
             self.log('RPC not configured; no live monitoring.', 'warning')
             return
+        self.flow_worker=threading.Thread(target=self._run_flow_alerts,name='ares-flow-alerts',daemon=True)
+        self.flow_worker.start()
         self.worker=threading.Thread(target=self.run,name='ares-poll',daemon=True)
         self.worker.start()
+        self.history.start()
+        self.migrations.start()
         if self.stream:
             self.stream_thread=threading.Thread(target=self.stream.run,name='ares-stream',daemon=True)
             self.stream_thread.start()
+            self.stream_ingest_thread=threading.Thread(target=self._run_stream,name="ares-stream-ingest",daemon=True)
+            self.stream_ingest_thread.start()
         if self.telegram:
             self.delivery=threading.Thread(target=self.run_telegram,name='ares-telegram',daemon=True)
             self.delivery.start()
@@ -236,40 +415,73 @@ class Monitor:
 
     def stream_wallets(self):
         roots=[watch['address'] for watch in self.store.watches() if watch['active']]
-        return tuple(dict.fromkeys(roots+[address for root in roots for address in self.store.known_wallets(root)]))
+        addresses=[]
+        for root in roots:
+            known=self._wallet_addresses(root)
+            ranked=self._ranked_wallets(root)
+            addresses.extend(address for address in ranked if address in known)
+            addresses.extend(known)
+        return tuple(dict.fromkeys(roots+addresses))
 
     def enqueue_yellowstone(self, signature, tx):
         try:
-            self.yellowstone_queue.put_nowait((signature,tx))
-            self.yellowstone_stats['queued']+=1
+            if self.yellowstone_queue.put_nowait((signature,tx)):
+                self.yellowstone_stats['queued']+=1
         except queue.Full:
             self.yellowstone_stats['overflow']+=1
             self.log('Yellowstone queue full; RPC recovery remains active.','warning',throttle=30)
 
     def ingest_yellowstone(self, signature, tx):
-        keys={row['pubkey'] for row in tx['transaction']['message']['accountKeys']}
+        keys=transaction_keys(tx)
         masters=[watch['address'] for watch in self.store.watches() if watch['active']
-                 and keys.intersection(self.store.known_wallets(watch['address']))]
-        if not masters:
+                 and keys.intersection(self._wallet_addresses(watch['address']))]
+        controls=self.migrations.matches(keys)
+        if not masters and not controls:
             return False
-        transfers,pump=read_transfers(tx),parse_pump(tx)
+        if is_pump_transaction(tx):
+            for master in masters:
+                self._mark_urgent(master,keys.intersection(self._wallet_addresses(master)))
+        transfers,pump=read_transfers(tx),verified_pump(tx,parse_pump(tx))
+        if not masters and not any(ev['kind']=='migration' and any(ev['mint'] in mints for mints in controls.values()) for ev in pump):
+            return True
         if not transfers and not pump:
             return True
         stamp=tx.get('blockTime')
         if stamp is None:
-            stamp=self.rpc.call('getBlockTime',[tx['slot']])
+            stamp=self._block_time(tx['slot'])
         if type(stamp) is not int or stamp<=0:
             return False
         index=tx['transactionIndex']
-        if index==0:
-            block=self.rpc.call('getBlock',[tx['slot'],{'transactionDetails':'signatures','rewards':False,
-                                            'commitment':'confirmed','maxSupportedTransactionVersion':1}])
-            if not block or (block.get('signatures') or [None])[0]!=signature:
+        if type(index) is not int or index<0:
+            return False
+        if index==0 and self._order(tx['slot']).get(signature)!=0:
+            return False
+        # Stream positions cannot replace authoritative recovery indexes.
+        with self.cache_lock:
+            cached_order=self.block_orders.get(tx['slot'])
+            cached_index=self.transaction_indexes.get(signature)
+            if ((cached_order is not None and cached_order.get(signature)!=index) or
+                (cached_index is not None and cached_index!=(tx['slot'],index))):
                 return False
         record=dict(signature=signature,slot=tx['slot'],tx_index=index,ts=stamp)
         fresh=abs(int(time.time())-stamp)<=180
         for master in masters:
-            self.store.ingest(master,record,transfers,pump,telegram=self.telegram and fresh)
+            historical=self.history.is_historical(master,stamp,tx['slot'],index)
+            self.store.ingest(master,dict(record,historical=True) if historical else record,transfers,pump,
+                              telegram=self.telegram and fresh and not historical)
+        for master,mints in controls.items():
+            if master in masters:
+                continue
+            for event in pump:
+                if event['kind']=='migration' and event['mint'] in mints:
+                    historical=self.history.is_historical(master,stamp,tx['slot'],index)
+                    self.store.confirm_migration(master,dict(record,historical=historical),event,telegram=self.telegram)
+        if transfers and masters:
+            self.flow_wake.set()
+        if any(event['kind']=='migration' for event in pump):
+            self._retire_token_scans()
+        if any(event['kind'] in ('migration','launch','buy','sell') for event in pump):
+            self.migrations.wake.set()
         return True
 
     def _run_yellowstone(self):
@@ -281,6 +493,7 @@ class Monitor:
             try:
                 if self.ingest_yellowstone(signature,tx):
                     self.yellowstone_stats['ingested']+=1
+                    self._record_stream_delay(tx)
                 else:
                     self.yellowstone_stats['deferred']+=1
             except Exception:
@@ -290,8 +503,24 @@ class Monitor:
     def close(self):
         self.stop_event.set()
         self.stream_wake.set()
-        for thread in (self.worker,self.stream_thread,self.delivery,self.yellowstone_worker):
+        self.stream_ingest_wake.set()
+        self.flow_wake.set()
+        self.history.wake.set()
+        self.migrations.wake.set()
+        for thread in (self.worker,self.flow_worker,self.history.thread,self.migrations.thread,self.stream_thread,self.stream_ingest_thread,self.delivery,self.yellowstone_worker):
             if thread and thread is not threading.current_thread():thread.join(timeout=12)
+
+    def clear_panel(self, action, master=None):
+        if action=='logs':
+            if master is not None:
+                raise ValueError('Unexpected master wallet.')
+        else:
+            self.store.clear_panel(action,master)
+        if action in ('logs','dashboard'):
+            with self.log_lock:
+                self.logs.clear()
+                self.log_times.clear()
+        return {'ok':True}
 
     def state(self, after):
         result=self.store.state(after)
@@ -304,51 +533,74 @@ class Monitor:
         result['stream_status']=self.yellowstone_feed.status if self.yellowstone_feed else self.stream.status if self.stream else 'off'
         result['telegram_enabled']=self.telegram
         now=int(time.time())
-        pending=self.store.rows("SELECT COUNT(*) AS n,MIN(block_time) AS oldest FROM ingest_backlog")[0]
+        pending=self.store.rows("""SELECT count(*) AS n,MIN(b.block_time) AS oldest FROM ingest_backlog b
+            JOIN watches w ON w.address=b.master WHERE w.active=1""")[0]
+        all_pending=self.store.rows("SELECT count(*) AS n FROM ingest_backlog")[0]['n']
+        retired=self.store.rows("SELECT count(*) AS n FROM retired_token_backlog")[0]['n']
+        retired_scans=self.store.rows("SELECT count(*) AS n FROM retired_token_scans")[0]['n']
         result['monitor_health']={'worker_alive':bool(self.worker and self.worker.is_alive()),
+                                  'flow_worker_alive':bool(self.flow_worker and self.flow_worker.is_alive()),
                                   'commitment':'confirmed','provisional':True,'backlog_entries':pending['n'],
+                                  'paused_backlog_entries':all_pending-pending['n'],'total_backlog_entries':all_pending,
+                                  'retired_token_backlog':retired,'retired_token_scans':retired_scans,
+                                  'migration_control':self.migrations.state(),
                                   'history_recovery':dict(self.history_stats),
                                   'yellowstone':dict(self.yellowstone_stats),
+                                  'stream_processing':self._stream_processing_stats(),
+                                  'historical_scan':self.history.state(),
                                   'oldest_pending_age_sec':max(0,now-pending['oldest']) if pending['oldest'] is not None else None,
                                   'address_status':[{'master':master,'address':address,'status':value[0],'last_checked':value[1]}
                                     for (master,address),value in list(self.address_status.items())]}
         return result
 
-    def get_transaction(self, signature):
-        if signature in self.cache:
-            self.cache.move_to_end(signature)
-            return self.cache[signature]
-        tx=self.rpc.call('getTransaction',[signature,{'encoding':'jsonParsed','maxSupportedTransactionVersion':1,
-                                                      'commitment':'confirmed'}])
+    def get_transaction(self, signature, *, history=False, control=False):
+        with self.cache_lock:
+            if signature in self.cache:
+                self.cache.move_to_end(signature)
+                return self.cache[signature]
+        if getattr(type(self.rpc),'transaction',None):
+            tx=self.rpc.transaction(signature,history=history,control=control)
+        else:
+            tx=self.rpc.call('getTransaction',[signature,{'encoding':'jsonParsed','maxSupportedTransactionVersion':1,
+                                                          'commitment':'confirmed'}])
         if tx is not None:
             if tx.get('version','legacy') not in ('legacy',0,1):
                 raise RpcFailure('getTransaction: unsupported response version')
-            self.cache[signature]=tx
-            if len(self.cache)>512:
-                self.cache.popitem(last=False)
+            with self.cache_lock:
+                self.cache[signature]=tx
+                if len(self.cache)>512:
+                    self.cache.popitem(last=False)
         return tx
 
+    def stream_controls(self):
+        return self.migrations.addresses()
+
     def stream_addresses(self):
-        addresses=[]
-        for watch in self.store.watches():
-            if not watch['active']:
-                continue
-            master=watch['address']
-            addresses.extend(self.store.known_wallets(master))
-            addresses.extend(self.token_addresses(master))
-        return tuple(sorted(set(addresses))[:4000])
+        return tuple(dict.fromkeys(self.stream_wallets()+self.stream_controls()))[:4000]
 
-    def token_addresses(self, master):
-        linked=self.store.rows("SELECT mint,pool FROM launches WHERE master=? ORDER BY ts DESC LIMIT 20",(master,))
-        return [r['pool'] or r['mint'] for r in linked]
+    def _block_time(self, slot):
+        with self.cache_lock:
+            if slot in self.block_times:
+                self.block_times.move_to_end(slot)
+                return self.block_times[slot]
+        stamp=self.rpc.call('getBlockTime',[slot])
+        if type(stamp) is int and stamp>0:
+            with self.cache_lock:
+                self.block_times[slot]=stamp
+                if len(self.block_times)>512:
+                    self.block_times.popitem(last=False)
+        return stamp
 
-    def _order(self, slot):
-        if slot in self.block_orders:
-            self.block_orders.move_to_end(slot)
-            return self.block_orders[slot]
+    def _order(self, slot, *, history=False, control=False):
+        with self.cache_lock:
+            if slot in self.block_orders:
+                self.block_orders.move_to_end(slot)
+                return self.block_orders[slot]
         try:
-            block=self.rpc.call('getBlock',[slot,{'transactionDetails':'signatures','rewards':False,
-                                                'commitment':'confirmed','maxSupportedTransactionVersion':1}])
+            params=[slot,{'transactionDetails':'signatures','rewards':False,
+                          'commitment':'confirmed','maxSupportedTransactionVersion':1}]
+            block=(self.rpc.control_request(self.rpc.call,'getBlock',params) if control and getattr(type(self.rpc),'control_request',None) else
+                   self.rpc.history_request(self.rpc.call,'getBlock',params) if history and getattr(type(self.rpc),'history_request',None) else self.rpc.call('getBlock',params))
         except RpcFailure as exc:
             self.log(f'Exact block order deferred: {exc}','warning',throttle=30)
             return {}
@@ -358,28 +610,18 @@ class Monitor:
         if not signatures or not all(isinstance(sig,str) for sig in signatures) or len(set(signatures))!=len(signatures):
             return {}
         order={sig:index for index,sig in enumerate(signatures)}
-        self.block_orders[slot]=order
-        if len(self.block_orders)>96:
-            self.block_orders.popitem(last=False)
+        with self.cache_lock:
+            self.block_orders[slot]=order
+            if len(self.block_orders)>96:
+                self.block_orders.popitem(last=False)
         return order
 
     def _initial_anchor(self, master, address):
         if address==master:
             return None
-        # The link was a transaction involving the recipient; launches and migrations
-        # likewise reference the mint/pool account. These are inclusive history boundaries.
-        candidates=self.store.rows("""
-            SELECT signature,slot,tx_index,ordinal FROM links
-                WHERE master=? AND address=?
-            UNION ALL
-            SELECT signature,slot,tx_index,ordinal FROM launches
-                WHERE master=? AND mint=?
-            UNION ALL
-            SELECT pool_signature AS signature,pool_slot AS slot,pool_tx_index AS tx_index,
-                   pool_ordinal AS ordinal FROM launches
-                WHERE master=? AND pool=? AND pool_signature IS NOT NULL
-            ORDER BY slot,tx_index,ordinal
-            """,(master,address,master,address,master,address))
+        # Only wallet funding anchors belong to routine recovery. Migration has its own proof lane.
+        candidates=self.store.rows("""SELECT signature,slot,tx_index,ordinal FROM links
+            WHERE master=? AND address=? ORDER BY slot,tx_index,ordinal""",(master,address))
         return candidates[0] if candidates else None
 
     def _checkpoint(self, master, address):
@@ -403,7 +645,11 @@ class Monitor:
 
     def _scan_page(self, scan):
         master,address=scan['master'],scan['address']
-        limit=50 if scan['checkpoint'] else 8
+        startup_cutoff=None
+        if master==address and not scan['checkpoint']:
+            self.history.ensure(master)
+            startup_cutoff=self.history.activation(master)
+        limit=1000 if startup_cutoff is not None else 50 if scan['checkpoint'] else 8
         options={'limit':limit,'commitment':'confirmed'}
         if scan['before_sig']:
             options['before']=scan['before_sig']
@@ -421,6 +667,9 @@ class Monitor:
             signature,slot=row['signature'],row['slot']
             if not isinstance(signature,str) or not signature or type(slot) is not int or signature==prev_sig:
                 raise ValueError('Signature pagination did not advance')
+            if startup_cutoff is not None and type(row.get('blockTime')) is int and row['blockTime']<startup_cutoff:
+                reached=True
+                break
             at_checkpoint=signature==scan['checkpoint']
             if at_checkpoint and not scan['initial_anchor']:
                 reached=True
@@ -433,8 +682,9 @@ class Monitor:
                 break
             prev_sig=signature
             seq+=1
-            staged.append((master,address,signature,slot,seq,int(row.get('err') is not None),
-                           row.get('blockTime')))
+            if startup_cutoff is None or row.get('err') is None:
+                staged.append((master,address,signature,slot,seq,int(row.get('err') is not None),
+                               row.get('blockTime')))
             if at_checkpoint:
                 if slot!=scan['anchor_slot']:
                     raise ValueError('Anchor transaction slot conflicts with linking evidence')
@@ -443,12 +693,17 @@ class Monitor:
             reached=True
         missing=bool(scan['checkpoint'] and not reached and (len(batch)<limit or passed_anchor))
         # Keep the old cursor and the staged records. Retry against a restored RPC history.
-        phase=('drain' if reached or not scan['checkpoint'] else 'gap' if missing else 'scan')
+        if startup_cutoff is not None:
+            phase='drain' if reached or len(batch)<limit else 'scan'
+        else:
+            phase=('drain' if reached or not scan['checkpoint'] else 'gap' if missing else 'scan')
         retry=int(time.time())+30 if missing else 0
         # A partial page is retried using the incoming boundary, not the last newly read signature.
         before=scan['before_sig'] if missing else prev_sig
         # INSERT OR IGNORE makes retrying a partial page idempotent.
         with self.store.write() as db:
+            if startup_cutoff is not None:
+                self.history.live_boundary(db,master)
             db.executemany("INSERT OR IGNORE INTO ingest_backlog"
                            "(master,address,signature,slot,seq,failed,block_time) VALUES(?,?,?,?,?,?,?)",staged)
             db.execute("UPDATE ingest_scan SET before_sig=?,newest=?,next_seq=?,phase=?,retry_at=?,anchor_seen=? "
@@ -463,8 +718,9 @@ class Monitor:
             "SELECT signature,slot,failed,block_time FROM ingest_backlog "
             "WHERE master=? AND address=? ORDER BY slot,seq DESC LIMIT 100",
             (master,address))
-        wanted={row['signature']:row for row in rows
-                if not row['failed'] and row['signature'] not in self.cache}
+        with self.cache_lock:
+            wanted={row['signature']:row for row in rows
+                    if not row['failed'] and row['signature'] not in self.cache}
         if len(wanted)<10:
             return
         lower=min(row['slot'] for row in wanted.values())
@@ -507,7 +763,8 @@ class Monitor:
                         or (row['block_time'] is not None and tx['blockTime']!=row['block_time'])
                         or (signature in indexes and indexes[signature]!=index)):
                     raise ValueError('History conflicts with scanned signature')
-                cached_order=self.block_orders.get(slot)
+                with self.cache_lock:
+                    cached_order=self.block_orders.get(slot)
                 if cached_order is not None and cached_order.get(signature)!=index:
                     raise ValueError('History conflicts with exact block order')
                 matched[signature]=tx
@@ -522,22 +779,24 @@ class Monitor:
             self.history_retry[(master,address)]=time.monotonic()+30
             self.history_stats['fallbacks']+=1
         self.history_stats['matched']+=len(matched)
-        for signature,tx in matched.items():
-            self.cache[signature]=dict(tx)
-            self.transaction_indexes[signature]=(tx['slot'],indexes[signature])
-        while len(self.cache)>512:
-            self.cache.popitem(last=False)
-        while len(self.transaction_indexes)>512:
-            self.transaction_indexes.popitem(last=False)
+        with self.cache_lock:
+            for signature,tx in matched.items():
+                self.cache[signature]=dict(tx)
+                self.transaction_indexes[signature]=(tx['slot'],indexes[signature])
+            while len(self.cache)>512:
+                self.cache.popitem(last=False)
+            while len(self.transaction_indexes)>512:
+                self.transaction_indexes.popitem(last=False)
 
     def _entry_order(self, entries, checkpoint=None):
         slot=entries[0]['slot']
         signatures={entry['signature'] for entry in entries}
         if checkpoint:
             signatures.add(checkpoint)
-        indexes={signature:self.transaction_indexes[signature][1]
-                 for signature in signatures
-                 if signature in self.transaction_indexes and self.transaction_indexes[signature][0]==slot}
+        with self.cache_lock:
+            indexes={signature:self.transaction_indexes[signature][1]
+                     for signature in signatures
+                     if signature in self.transaction_indexes and self.transaction_indexes[signature][0]==slot}
         if set(indexes)==signatures and len(set(indexes.values()))==len(indexes):
             return indexes
         return self._order(slot)
@@ -549,16 +808,18 @@ class Monitor:
         tx=self.stream.hint(signature) if self.stream else None
         if tx and tx.get('slot')==entry['slot'] and tx.get('blockTime') is None and entry['block_time'] is not None:
             tx=dict(tx,blockTime=entry['block_time'])
-        if not tx or tx.get('slot')!=entry['slot'] or tx.get('blockTime') is None:
+        if (not tx or tx.get('slot')!=entry['slot'] or tx.get('blockTime') is None or
+                (entry['block_time'] is not None and tx.get('blockTime')!=entry['block_time'])):
             tx=self.get_transaction(signature)
         if tx is None:
             return False
-        if tx.get('blockTime') is None or tx.get('slot')!=entry['slot']:
+        if (tx.get('blockTime') is None or tx.get('slot')!=entry['slot'] or
+                (entry['block_time'] is not None and tx.get('blockTime')!=entry['block_time'])):
             self.log('Transaction missing time or with conflicting slot; cursor retained','warning',throttle=60)
             return False
         observed_at=int(tx['blockTime'])
         record=dict(signature=signature,slot=entry['slot'],ts=observed_at)
-        transfers, pump=read_transfers(tx),parse_pump(tx)
+        transfers, pump=read_transfers(tx),verified_pump(tx,parse_pump(tx))
         if transfers or pump:
             index=(order or self._entry_order([entry])).get(signature)
             if index is not None:
@@ -569,7 +830,16 @@ class Monitor:
                          'warning',throttle=60)
                 return False
             fresh=abs(int(time.time())-observed_at)<=180
+            if self.history.is_historical(master,observed_at,entry['slot'],index):
+                record['historical']=True
+                fresh=False
             self.store.ingest(master,record,transfers,pump,telegram=self.telegram and fresh)
+            if transfers:
+                self.flow_wake.set()
+            if any(event['kind']=='migration' for event in pump):
+                self._retire_token_scans()
+            if pump:
+                self.migrations.wake.set()
         return True
 
     def _drain(self, master, address, budget=8):
@@ -613,6 +883,9 @@ class Monitor:
     def poll_wallet(self, master, address, *, budget=8):
         if master in self.store.excluded or address in self.store.excluded:
             return 'excluded'
+        if self._token_scope(master,address):
+            self._retire_token_scans()
+            return 'token_traffic_isolated'
         scan=self._checkpoint(master,address)
         for _ in range(2):
             if self.stop_event.is_set():
@@ -629,6 +902,55 @@ class Monitor:
             scan=self._checkpoint(master,address)
         return self._drain(master,address,budget) if scan['phase']=='drain' else 'catching_up'
 
+    def _record_stream_delay(self, tx):
+        received=tx.get('streamReceivedAt')
+        if type(received) not in (int,float):
+            return
+        elapsed=max(0,(time.time()-received)*1000)
+        with self.delay_lock:
+            self.stream_delays['pump' if is_pump_transaction(tx) else 'ordinary'].append(elapsed)
+
+    def _stream_processing_stats(self):
+        with self.delay_lock:
+            snapshots={lane:sorted(samples) for lane,samples in self.stream_delays.items()}
+        return {lane:{'samples':len(samples),'p95_ms':round(samples[(95*len(samples)-1)//100],1) if samples else None}
+                for lane,samples in snapshots.items()}
+
+    def _ranked_wallets(self, master):
+        priorities=getattr(self.store,'monitor_priorities',None)
+        if priorities is None:
+            return ()
+        now=time.monotonic()
+        with self.urgent_lock:
+            cached=self.priority_cache.get(master)
+        if cached and cached[0]>now:
+            return cached[1]
+        ranked=tuple(row['address'] for row in sorted(priorities(master),key=lambda row:(-row['priority'],row['address']))
+                     if row['active'] and row['address']!=master)
+        with self.urgent_lock:
+            self.priority_cache[master]=(now+5,ranked)
+        return ranked
+
+    def _mark_urgent(self, master, keys):
+        # Only known active addresses are selected by _poll_candidates.
+        expiry=time.monotonic()+30
+        with self.urgent_lock:
+            for address in keys:
+                self.urgent_until[(master,address)]=expiry
+            if len(self.urgent_until)>8192:
+                self.urgent_until={key:until for key,until in self.urgent_until.items() if until>time.monotonic()}
+
+    def _run_stream(self):
+        while not self.stop_event.is_set():
+            if not self.stream.pending.qsize():
+                self.stream_ingest_wake.wait(.25)
+            self.stream_ingest_wake.clear()
+            try:
+                if self._ingest_stream(self.store.watches()):
+                    self.stream_wake.set()
+            except Exception:
+                self.log('Stream ingestion deferred to RPC recovery.','warning',throttle=60)
+
     def _ingest_stream(self, watched):
         if not self.stream:
             return
@@ -639,21 +961,25 @@ class Monitor:
         for watch in watched:
             if watch['active']:
                 master=watch['address']
-                trackers[master]=set(self.store.known_wallets(master)+self.token_addresses(master))
+                trackers[master]=set(self._wallet_addresses(master))
         for signature,tx in batch:
             if self.stop_event.is_set():
                 return
             try:
-                message=tx['transaction']['message']
-                keys={row.get('pubkey') if isinstance(row,dict) else row
-                      for row in message.get('accountKeys',())}
+                keys=transaction_keys(tx)
                 masters=[master for master,addresses in trackers.items() if keys&addresses]
-                if not masters:
+                controls=self.migrations.matches(keys)
+                if not masters and not controls:
                     continue
+                if is_pump_transaction(tx):
+                    for master in masters:
+                        self._mark_urgent(master,keys & trackers[master])
                 transfers=read_transfers(tx)
-                pump=[event for event in parse_pump(tx) if event['kind'] not in {'buy','sell'}]
+                pump=[event for event in verified_pump(tx,parse_pump(tx)) if event['kind'] not in {'buy','sell'}]
                 # Buy/sell facts use the checkpoint replay path. Direct publication of a
                 # later stream trade could incorrectly win an earlier catch-up trade.
+                if not masters and not any(ev['kind']=='migration' and any(ev['mint'] in mints for mints in controls.values()) for ev in pump):
+                    continue
                 if not transfers and not pump:
                     continue
                 if tx.get('blockTime') is None:
@@ -661,7 +987,9 @@ class Monitor:
                     if not confirmed or confirmed.get('slot')!=tx['slot']:
                         continue
                     tx=confirmed
-                if tx.get('blockTime') is None:
+                    transfers=read_transfers(tx)
+                    pump=[event for event in verified_pump(tx,parse_pump(tx)) if event['kind'] not in {'buy','sell'}]
+                if tx.get('blockTime') is None or not (transfers or pump):
                     continue
                 record=dict(signature=signature,slot=tx['slot'],ts=int(tx['blockTime']))
                 index=self._order(tx['slot']).get(signature)
@@ -670,9 +998,26 @@ class Monitor:
                 record['tx_index']=index
                 fresh=abs(int(time.time())-record['ts'])<=180
                 for master in masters:
-                    self.store.ingest(master,record,transfers,pump,telegram=self.telegram and fresh)
+                    historical=self.history.is_historical(master,record['ts'],record['slot'],record['tx_index'])
+                    self.store.ingest(master,dict(record,historical=True) if historical else record,transfers,pump,
+                                      telegram=self.telegram and fresh and not historical)
+                for master,mints in controls.items():
+                    if master in masters:
+                        continue
+                    for event in pump:
+                        if event['kind']=='migration' and event['mint'] in mints:
+                            historical=self.history.is_historical(master,record['ts'],record['slot'],record['tx_index'])
+                            self.store.confirm_migration(master,dict(record,historical=historical),event,telegram=self.telegram)
+                self._record_stream_delay(tx)
+                if transfers and masters:
+                    self.flow_wake.set()
+                if any(event['kind']=='migration' for event in pump):
+                    self._retire_token_scans()
+                if pump:
+                    self.migrations.wake.set()
             except (RpcFailure,KeyError,TypeError,ValueError):
                 self.log('Stream transaction deferred to RPC recovery.','warning',throttle=60)
+        return True
 
     def _poll_candidates(self, master, addresses):
         scans={row['address']:row['phase'] for row in self.store.rows(
@@ -687,16 +1032,56 @@ class Monitor:
                 continue
             count=min(len(pool),2 if fresh and historical else 4)
             offset=cursors.get(master,0)
-            selected.extend(pool[(offset+i)%len(pool)] for i in range(count))
-            cursors[master]=offset+count
+            rotated=[pool[(offset+i)%len(pool)] for i in range(len(pool))]
+            now=time.monotonic()
+            with self.urgent_lock:
+                urgent=next((address for address in rotated[count-1:]
+                             if self.urgent_until.get((master,address),0)>now),None) if count>1 else None
+            if urgent is None and count>1:
+                remaining=set(rotated[count-1:])
+                urgent=next((address for address in self._ranked_wallets(master) if address in remaining),None)
+            fair_count=count-1 if urgent else count
+            selected.extend(rotated[:fair_count])
+            if urgent:
+                selected.append(urgent)
+            cursors[master]=offset+fair_count
         return [(address,2 if address in scans else 8) for address in selected]
+
+    def _flush_flow_alerts(self):
+        try:
+            self.store.flush_distributions(telegram=self.telegram)
+        except Exception:
+            self.log('Pending flow alerts could not be flushed.','warning',throttle=30)
+
+    def _run_flow_alerts(self):
+        while not self.stop_event.is_set():
+            self.flow_wake.wait(1)
+            self.flow_wake.clear()
+            if self.stop_event.wait(.15):
+                break
+            self._flush_flow_alerts()
+
+    def _poll_address(self, master, address, budget):
+        try:
+            state=self.poll_wallet(master,address,budget=budget)
+        except RpcFailure as exc:
+            state='rpc_error'
+            self.log('RPC error for '+address[:8]+': '+str(exc)+'; retained last processed cursor.','warning',throttle=30)
+        except (KeyError,TypeError,ValueError):
+            state='data_error'
+            self.log('Transaction shape could not be verified for '+address[:8]+'.','error',throttle=30)
+        except Exception:
+            state='error'
+            self.log('Monitor error for '+address[:8]+'; inspect local diagnostics.','error',throttle=30)
+        self.address_status[(master,address)]=(state,int(time.time()))
 
     def run(self):
         self.log('Chain polling started.')
         while not self.stop_event.is_set():
             try:
                 watched=self.store.watches()
-                self._ingest_stream(watched)
+                if self.stream and not self.stream_ingest_thread:
+                    self._ingest_stream(watched)
             except Exception:
                 self.log('Monitor iteration could not read local state; retrying.','warning',throttle=30)
                 self.stop_event.wait(1);continue
@@ -704,40 +1089,29 @@ class Monitor:
                 if not watch['active'] or self.stop_event.is_set():
                     continue
                 master=watch['address']
-                polling_address=master
                 try:
+                    self.history.ensure(master)
                     root_recovering=bool(self.store.rows(
                         'SELECT 1 FROM ingest_scan WHERE master=? AND address=?',(master,master)))
-                    state=self.poll_wallet(master,master,budget=2 if root_recovering else 8)
-                    self.address_status[(master,master)]=(state,int(time.time()))
-                    children=self.store.known_wallets(master)[1:]
-                    addresses=list(dict.fromkeys(children+self.token_addresses(master)))
-                    for polling_address,budget in self._poll_candidates(master,addresses):
-                        state=self.poll_wallet(master,polling_address,budget=budget)
-                        self.address_status[(master,polling_address)]=(state,int(time.time()))
-                    children=self.store.known_wallets(master)[1:]
-                    addresses=list(dict.fromkeys(children+self.token_addresses(master)))
+                    self._poll_address(master,master,2 if root_recovering else 8)
+                    children=self._wallet_addresses(master)[1:]
+                    addresses=list(dict.fromkeys(children))
+                    for address,budget in self._poll_candidates(master,addresses):
+                        if self.stop_event.is_set():
+                            break
+                        self._poll_address(master,address,budget)
+                    children=self._wallet_addresses(master)[1:]
+                    addresses=list(dict.fromkeys(children))
                     current=int(time.time())
                     states=[self.address_status.get((master,a),('catching_up',0)) for a in [master]+addresses]
                     names=[status if current-last<=120 else 'catching_up' for status,last in states]
                     self.status[master]=next((status for status in ('history_gap','missing_transaction','rpc_error','data_error','error','catching_up')
                                               if status in names),'running')
-                except RpcFailure as exc:
-                    self.address_status[(master,polling_address)]=('rpc_error',int(time.time()))
-                    self.status[master]='rpc_error'
-                    self.log('RPC error for '+master[:8]+': '+str(exc)+'; retained last processed cursor.','warning',throttle=30)
-                except (KeyError,TypeError,ValueError):
-                    self.address_status[(master,polling_address)]=('data_error',int(time.time()))
-                    self.status[master]='data_error'
-                    self.log('Transaction shape could not be verified for '+master[:8]+'.','error',throttle=30)
                 except Exception:
-                    self.address_status[(master,polling_address)]=('error',int(time.time()))
                     self.status[master]='error'
-                    self.log('Monitor error for '+master[:8]+'; inspect local diagnostics.','error',throttle=30)
-            try:
-                self.store.flush_distributions(telegram=self.telegram)
-            except Exception:
-                self.log('Pending distribution could not be flushed.','warning',throttle=30)
+                    self.log('Monitor could not read local state for '+master[:8]+'.','error',throttle=30)
+            if self.flow_worker is None:
+                self._flush_flow_alerts()
             self.stream_wake.wait(1.0)
             self.stream_wake.clear()
             self.stop_event.wait(.2)
@@ -847,22 +1221,26 @@ class Monitor:
 
     def send_telegram(self,row):
         names={'sol':'SOL transfer','distribution':'SOL distribution','launch':'pump.fun launch',
-               'buy':'Linked wallet bought','sell':'Linked wallet sold'}
+               'buy':'Linked wallet bought','sell':'Linked wallet sold','accumulation':'SOL accumulation'}
         if row.get('distribution_mode')=='sequential': names['distribution']='Sequential SOL funding'
         lines=['ARES • '+names[row['kind']], 'Cluster: '+row['cluster'],
                'Time: '+time.strftime('%Y-%m-%d %H:%M:%S UTC',time.gmtime(row['ts'])),
-               ('Master: ' if row['kind']=='distribution' else 'Wallet: ')+row['wallet']]
+               ('Receiver: ' if row['kind']=='accumulation' else 'Sender: ' if row['kind']=='distribution' else 'Wallet: ')+row['wallet']]
         if row['kind']=='distribution':
             lines.append(f"{row['transfer_count']} transfers to {row['recipient_count']} recipients")
             if row.get('distribution_mode')=='sequential':
                 lines.append(f"Observed over {row['funding_span_sec']} seconds (5-minute window). Funding links do not establish fraud or common ownership.")
+        elif row['kind']=='accumulation':
+            lines.append(f"Observed incoming transfers from {row.get('sender_count',0)} distinct senders.")
         elif row['confidence']=='weak':
             lines.append('Weak funding link: common control not established.')
         elif row['confidence']=='corroborated':
             lines.append(f"Repeated funding evidence: {row['evidence_count']} transfer(s); ownership unknown.")
+        if row['kind'] in ('distribution','accumulation') and row.get('linked_amount_sol') is not None:
+            lines.append(f"Linked: {row.get('linked_amount_sol') or 0:.9g} SOL ({row.get('linked_count') or 0} wallets); unestablished: {row.get('unlinked_amount_sol') or 0:.9g} SOL ({row.get('unknown_count') or 0} wallets).")
         if row['mint']:
             lines.append('Mint: '+row['mint'])
-        if row['destination']:
+        if row['destination'] and row['kind']!='accumulation':
             lines.append('To: '+row['destination'])
         if row['amount_sol'] is not None:
             lines.append('SOL: '+format(row['amount_sol'],'.9g'))

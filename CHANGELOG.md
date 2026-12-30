@@ -1,9 +1,14 @@
-# ARES beta preview 2
+# ARES beta preview 3
 
-- Improved wallet-network tracking and event detection for pump.fun.
-- Improved recovery and monitoring reliability.
-- Redesigned the dashboard and added investigation tools.
-- Added private, account-specific Telegram alerts.
-- Updated documentation and expanded automated tests.
+- Improved funding detection, accumulation signals and evidence-backed wallet connections.
+- Improved historical recovery and prioritization of wallet activity.
+- Improved token launch and linked-trade monitoring.
+- Refined live dashboard, compact notifications and data management.
+- Expanded isolated regression and security checks.
 
 This release is a preview for closed-beta preparation, not the public beta launch.
+
+## Beta preview 2
+
+- Improved wallet-network tracking, monitoring reliability and investigation tools.
+- Added private, account-specific Telegram alerts.

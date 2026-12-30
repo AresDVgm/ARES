@@ -11,6 +11,7 @@ import time
 from contextlib import contextmanager, closing
 from pathlib import Path
 from exchange_registry import load_exchange_labels, load_service_labels
+from web_pool import canonical_pool
 from web_chain import valid_symbol, valid_address
 
 
@@ -23,12 +24,18 @@ class InvestigationNotFound(LookupError):
 
 
 _EVENT_COLUMNS="""SELECT s.id,s.kind,s.ts,s.master,w.label AS cluster,s.wallet,s.destination AS "to",
-                   s.mint,s.signature,s.amount_sol,s.quantity,s.decimals,s.venue,s.telegram,s.live,
+                   s.mint,s.signature,s.amount_sol,s.quantity,s.decimals,s.venue,s.telegram,s.live,s.historical,
                    s.confidence,s.evidence_count,s.evidence_json,s.transfer_count,s.recipient_count,
                    s.distribution_mode,s.distribution_window_sec,s.funding_span_sec,s.detected_at,s.flow_role,
-                   s.corrected_at,s.chain_slot,s.chain_tx_index,s.chain_ordinal
+                   s.corrected_at,s.chain_slot,s.chain_tx_index,s.chain_ordinal,
+                   s.linked_amount_sol,s.unlinked_amount_sol,s.linked_count,s.unknown_count,s.sender_count,s.net_amount_sol,s.amount_semantics,s.flow_window_start_ts,s.flow_window_end_ts
               FROM signals s JOIN watches w ON w.address=s.master"""
 _HISTORY_ORDER="s.ts,coalesce(s.chain_slot,-1),coalesce(s.chain_tx_index,-1),coalesce(s.chain_ordinal,-1),s.id"
+_VISIBLE_SIGNAL="""s.id>coalesce((SELECT cutoff FROM panel_reset WHERE scope='dashboard' AND master=''),0)
+ AND s.id>coalesce((SELECT cutoff FROM panel_reset WHERE scope='wallet' AND master=s.master),0)
+ AND (s.kind='sol' OR s.id>coalesce((SELECT cutoff FROM panel_reset WHERE scope='alerts' AND master=''),0))"""
+_VISIBLE_TOKEN="NOT EXISTS (SELECT 1 FROM panel_hidden_tokens h WHERE h.master=l.master AND h.mint=l.mint)"
+
 
 
 class WatchStore:
@@ -86,12 +93,40 @@ class WatchStore:
                 quantity TEXT, decimals INTEGER, venue TEXT NOT NULL,
                 telegram TEXT NOT NULL DEFAULT 'off', live INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
                 next_attempt INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS transaction_observations (
+                master TEXT NOT NULL,signature TEXT NOT NULL,historical INTEGER NOT NULL,
+                PRIMARY KEY(master,signature));
             CREATE TABLE IF NOT EXISTS funding_evidence (
                 master TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL,
                 signature TEXT NOT NULL, slot INTEGER NOT NULL, tx_index INTEGER,
                 ordinal INTEGER NOT NULL, amount_sol REAL NOT NULL, ts INTEGER NOT NULL,
-                PRIMARY KEY(master,recipient,signature));
+                PRIMARY KEY(master,signature,ordinal));
             CREATE INDEX IF NOT EXISTS funding_sender_time ON funding_evidence(master,sender,ts);
+            CREATE INDEX IF NOT EXISTS funding_recipient_time ON funding_evidence(master,recipient,slot);
+            CREATE TABLE IF NOT EXISTS flow_evidence (
+                master TEXT NOT NULL, signature TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                sender TEXT NOT NULL, recipient TEXT NOT NULL, slot INTEGER NOT NULL, tx_index INTEGER,
+                ts INTEGER NOT NULL, lamports INTEGER NOT NULL CHECK(lamports>0),
+                sender_linked INTEGER NOT NULL, recipient_linked INTEGER NOT NULL,
+                boundary TEXT, distribution_status INTEGER NOT NULL DEFAULT 0,
+                accumulation_status INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(master,signature,ordinal));
+            CREATE INDEX IF NOT EXISTS flow_sender ON flow_evidence(master,sender,ts);
+            CREATE INDEX IF NOT EXISTS flow_recipient ON flow_evidence(master,recipient,ts);
+            CREATE INDEX IF NOT EXISTS flow_recent ON flow_evidence(master,slot DESC,tx_index DESC,ordinal DESC);
+            CREATE INDEX IF NOT EXISTS flow_distribution ON flow_evidence(distribution_status,ts,master,sender);
+            CREATE INDEX IF NOT EXISTS flow_accumulation ON flow_evidence(accumulation_status,ts,master,recipient);
+            CREATE TABLE IF NOT EXISTS flow_signal_members (
+                master TEXT NOT NULL, signature TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                kind TEXT NOT NULL, event_key TEXT NOT NULL,
+                PRIMARY KEY(master,signature,ordinal,kind));
+            CREATE INDEX IF NOT EXISTS flow_signal_key ON flow_signal_members(event_key);
+            CREATE TABLE IF NOT EXISTS distribution_episodes (
+                master TEXT NOT NULL, sender TEXT NOT NULL, first_ts INTEGER NOT NULL, event_key TEXT NOT NULL,
+                PRIMARY KEY(master,sender,event_key));
+            CREATE TABLE IF NOT EXISTS accumulation_episodes (
+                master TEXT NOT NULL, recipient TEXT NOT NULL, first_ts INTEGER NOT NULL, event_key TEXT NOT NULL,
+                PRIMARY KEY(master,recipient));
             CREATE TABLE IF NOT EXISTS distribution_queue (
                 master TEXT NOT NULL, signature TEXT NOT NULL, ordinal INTEGER NOT NULL,
                 ts INTEGER NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL, amount_sol REAL NOT NULL,
@@ -120,6 +155,11 @@ class WatchStore:
             CREATE TABLE IF NOT EXISTS history_revision (
                 singleton INTEGER PRIMARY KEY CHECK(singleton=1), revision INTEGER NOT NULL);
             INSERT OR IGNORE INTO history_revision VALUES(1,0);
+            CREATE TABLE IF NOT EXISTS panel_reset (
+                scope TEXT NOT NULL, master TEXT NOT NULL DEFAULT '', cutoff INTEGER NOT NULL,
+                PRIMARY KEY(scope,master));
+            CREATE TABLE IF NOT EXISTS panel_hidden_tokens (
+                master TEXT NOT NULL, mint TEXT NOT NULL, PRIMARY KEY(master,mint));
             """)
         # A previous send interrupted between request and response is not replayed automatically.
         with self.write() as db:
@@ -129,17 +169,22 @@ class WatchStore:
                 'signals': [('confidence', "TEXT NOT NULL DEFAULT 'unknown'"),('evidence_count','INTEGER NOT NULL DEFAULT 0'),
                             ('evidence_json',"TEXT NOT NULL DEFAULT '[]'"),('transfer_count','INTEGER'),
                             ('recipient_count','INTEGER'),('distribution_mode','TEXT'),('distribution_window_sec','INTEGER'),
-                            ('funding_span_sec','INTEGER'),('detected_at','INTEGER'),('flow_role','TEXT'),('chain_slot','INTEGER'),('chain_tx_index','INTEGER'),('chain_ordinal','INTEGER'),('corrected_at','INTEGER')],
-                'launches': [('symbol','TEXT'),('tx_index','INTEGER'),('pool_tx_index','INTEGER'),('pool_ordinal','INTEGER')],
+                            ('funding_span_sec','INTEGER'),('detected_at','INTEGER'),('flow_role','TEXT'),('chain_slot','INTEGER'),('chain_tx_index','INTEGER'),('chain_ordinal','INTEGER'),('corrected_at','INTEGER'),('linked_amount_sol','REAL'),('unlinked_amount_sol','REAL'),
+                            ('linked_count','INTEGER'),('unknown_count','INTEGER'),('sender_count','INTEGER'),
+                            ('net_amount_sol','REAL'),('amount_semantics','TEXT'),('flow_window_start_ts','INTEGER'),('flow_window_end_ts','INTEGER'),('historical','INTEGER NOT NULL DEFAULT 0')],
+                'flow_evidence': [('historical','INTEGER NOT NULL DEFAULT 0')],
+                'sequential_alerts': [('event_key','TEXT')],
+                'launches': [('symbol','TEXT'),('tx_index','INTEGER'),('pool_tx_index','INTEGER'),('pool_ordinal','INTEGER'),('pool_verified','INTEGER NOT NULL DEFAULT 0')],
                 'links': [('tx_index','INTEGER'),('ordinal','INTEGER')],
                 'candidates': [('tx_index','INTEGER'),('seen_at','INTEGER')],
-                'migrations': [('tx_index','INTEGER'),('ordinal','INTEGER')],
+                'migrations': [('tx_index','INTEGER'),('ordinal','INTEGER'),('verified','INTEGER NOT NULL DEFAULT 0'),('quote_mint','TEXT')],
                 'deferred_events': [('recipient','TEXT'),('inbound_recorded','INTEGER NOT NULL DEFAULT 0')],
             }.items():
                 existing={row['name'] for row in db.execute(f'PRAGMA table_info({table})')}
                 for field,field_type in columns:
                     if field not in existing:
                         db.execute(f'ALTER TABLE {table} ADD COLUMN {field} {field_type}')
+            self._migrate_flow(db)
             db.execute("CREATE INDEX IF NOT EXISTS deferred_recipient ON deferred_events(master,recipient,slot)")
             for row in db.execute("SELECT rowid,master,signature,ordinal,payload FROM deferred_events WHERE category='transfer' AND recipient IS NULL").fetchall():
                 recipient=json.loads(row['payload']).get('to')
@@ -148,6 +193,8 @@ class WatchStore:
             db.execute("UPDATE candidates SET seen_at=? WHERE seen_at IS NULL",(int(time.time()),))
             db.execute("UPDATE signals SET telegram='unknown' WHERE telegram='sending'")
             db.executescript("""
+                CREATE INDEX IF NOT EXISTS activity_detection_time
+                  ON signals(detected_at) WHERE historical=0;
                 CREATE INDEX IF NOT EXISTS history_master_order
                   ON signals(master,ts DESC,chain_slot DESC,chain_tx_index DESC,chain_ordinal DESC,id DESC);
                 CREATE INDEX IF NOT EXISTS history_kind_order
@@ -163,6 +210,155 @@ class WatchStore:
                     BEGIN UPDATE history_revision SET revision=revision+1 WHERE singleton=1; END;
             """)
 
+    def _migrate_flow(self, db):
+        db.execute("CREATE TABLE IF NOT EXISTS flow_migrations (version INTEGER PRIMARY KEY)")
+        if db.execute("SELECT 1 FROM flow_migrations WHERE version=1").fetchone():
+            return
+        # Old evidence keyed by recipient/signature discarded multiple instructions in one transaction.
+        keys=[row['name'] for row in sorted(db.execute('PRAGMA table_info(funding_evidence)'),key=lambda r:r['pk']) if row['pk']]
+        if keys!=['master','signature','ordinal']:
+            db.execute("ALTER TABLE funding_evidence RENAME TO funding_evidence_legacy")
+            db.execute("""CREATE TABLE funding_evidence(master TEXT NOT NULL,sender TEXT NOT NULL,
+                recipient TEXT NOT NULL,signature TEXT NOT NULL,slot INTEGER NOT NULL,tx_index INTEGER,
+                ordinal INTEGER NOT NULL,amount_sol REAL NOT NULL,ts INTEGER NOT NULL,
+                PRIMARY KEY(master,signature,ordinal))""")
+            db.execute("INSERT OR IGNORE INTO funding_evidence SELECT * FROM funding_evidence_legacy")
+            db.execute("DROP TABLE funding_evidence_legacy")
+            db.execute("CREATE INDEX funding_sender_time ON funding_evidence(master,sender,ts)")
+            db.execute("CREATE INDEX funding_recipient_time ON funding_evidence(master,recipient,slot)")
+        # Preserve existing evidence and the old pending detector, without replaying historical alerts.
+        db.execute("""INSERT OR IGNORE INTO flow_evidence(master,signature,ordinal,sender,recipient,slot,tx_index,ts,lamports,
+            sender_linked,recipient_linked,distribution_status,accumulation_status)
+            SELECT f.master,f.signature,f.ordinal,f.sender,f.recipient,f.slot,f.tx_index,f.ts,
+                CAST(round(f.amount_sol*1000000000) AS INTEGER),1,
+                EXISTS(SELECT 1 FROM links l WHERE l.master=f.master AND l.address=f.recipient),3,2
+            FROM funding_evidence f WHERE round(f.amount_sol*1000000000)>0""")
+        db.execute("""INSERT OR IGNORE INTO flow_evidence(master,signature,ordinal,sender,recipient,slot,tx_index,ts,lamports,
+            sender_linked,recipient_linked,boundary,distribution_status,accumulation_status)
+            SELECT master,signature,chain_ordinal,wallet,destination,chain_slot,chain_tx_index,ts,
+                CAST(round(amount_sol*1000000000) AS INTEGER),
+                flow_role IN ('transfer','return','outbound_unlinked'),flow_role IN ('transfer','return','inbound'),
+                CASE WHEN flow_role='exchange_boundary' THEN 'exchange' END,3,2
+            FROM signals WHERE kind='sol' AND destination IS NOT NULL AND chain_slot IS NOT NULL
+                AND chain_ordinal IS NOT NULL AND round(amount_sol*1000000000)>0""")
+        db.execute("""UPDATE flow_evidence SET distribution_status=1 WHERE EXISTS
+            (SELECT 1 FROM distribution_queue q WHERE q.master=flow_evidence.master
+             AND q.signature=flow_evidence.signature AND q.ordinal=flow_evidence.ordinal)""")
+        db.execute("DELETE FROM distribution_queue")
+        db.execute("INSERT INTO flow_migrations VALUES(1)")
+
+    @staticmethod
+    def _lamports(transfer):
+        exact=transfer.get('lamports')
+        if type(exact) is int:
+            return exact if 0<exact<=2**63-1 else 0
+        amount=transfer.get('amount_sol')
+        try:
+            value=round(amount*1000000000)
+        except (OverflowError,TypeError,ValueError):
+            return 0
+        return value if 0<value<=2**63-1 else 0
+
+    def _record_flow(self, db, master, tx, transfer, sender_linked, recipient_linked, boundary=None):
+        sender,target=transfer['wallet'],transfer['to']
+        lamports=self._lamports(transfer)
+        if not lamports or sender==target:
+            return False
+        key=(master,tx['signature'],transfer['ordinal'])
+        previous=db.execute("SELECT * FROM flow_evidence WHERE master=? AND signature=? AND ordinal=?",key).fetchone()
+        if previous and (previous['sender'],previous['recipient'],previous['lamports'],previous['slot'])!=(sender,target,lamports,tx['slot']):
+            # A repeated observation must describe the same instruction; never merge conflicting evidence.
+            return False
+        distribution=int(sender_linked and target!=master and not boundary)
+        accumulation=int((sender_linked or recipient_linked) and not boundary)
+        db.execute("""INSERT INTO flow_evidence(master,signature,ordinal,sender,recipient,slot,tx_index,ts,lamports,
+                sender_linked,recipient_linked,boundary,distribution_status,accumulation_status,historical)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(master,signature,ordinal) DO UPDATE SET
+                tx_index=coalesce(flow_evidence.tx_index,excluded.tx_index),
+                sender_linked=max(flow_evidence.sender_linked,excluded.sender_linked),
+                recipient_linked=max(flow_evidence.recipient_linked,excluded.recipient_linked),
+                boundary=coalesce(excluded.boundary,flow_evidence.boundary),
+                distribution_status=max(flow_evidence.distribution_status,excluded.distribution_status),
+                accumulation_status=max(flow_evidence.accumulation_status,excluded.accumulation_status)""",
+            (*key,sender,target,tx['slot'],tx.get('tx_index'),tx['ts'],lamports,int(sender_linked),int(recipient_linked),
+             boundary,distribution,accumulation,int(bool(tx.get('historical')) or self._historical_signature(db,master,tx['signature']))))
+        if previous is None:
+            # Late-arriving debits/credits may change the observed net of an already emitted accumulation.
+            for row in db.execute("""SELECT event_key,wallet,flow_window_start_ts,flow_window_end_ts FROM signals
+                    WHERE master=? AND kind='accumulation' AND wallet IN (?,?) AND ? BETWEEN flow_window_start_ts AND flow_window_end_ts""",
+                    (master,sender,target,tx['ts'])).fetchall():
+                net=self._net_ingress(db,master,row['wallet'],row['flow_window_start_ts'],row['flow_window_end_ts'])
+                db.execute("UPDATE signals SET net_amount_sol=?,corrected_at=? WHERE event_key=?",(net,int(time.time()),row['event_key']))
+        return bool(distribution and (previous is None or previous['distribution_status']==0))
+
+    def _prior_observed_recipient(self, db, master, address, point):
+        # A capped recipient is factual graph evidence, not an admitted path; keep its observed movements separately.
+        return any(self.before(dict(row),point) for row in db.execute("""
+            SELECT slot,tx_index,signature,ordinal FROM flow_evidence WHERE master=? AND recipient=?
+                AND sender_linked=1 AND boundary IS NULL AND slot<=?""",(master,address,point['slot'])))
+
+    def _eligible_flow(self, db, master, leg, direction):
+        if leg.get('boundary') or leg['sender'] in self.excluded or leg['recipient'] in self.excluded:
+            return False
+        if direction=='distribution':
+            return self.known(db,master,leg['sender'],leg,inclusive=False) is not None
+        return (self.known(db,master,leg['sender'],leg,inclusive=False) is not None or
+                self.known(db,master,leg['recipient'],leg,inclusive=False) is not None)
+
+    def _flow_totals(self, db, master, legs, direction):
+        # Count unique endpoints and exact lamports, never sum a path of relayed funds as a single transfer.
+        address_field='recipient' if direction=='distribution' else 'sender'
+        linked,unknown=set(),set()
+        known_lamports=unknown_lamports=0
+        for leg in legs:
+            address=leg[address_field]
+            amount=leg.get('lamports')
+            if amount is None:
+                amount=round(leg['amount_sol']*1000000000)
+            if self.known(db,master,address,leg,inclusive=direction=='distribution') is not None:
+                linked.add(address); known_lamports+=amount
+            else:
+                unknown.add(address); unknown_lamports+=amount
+        # Endpoint counts do not overlap; volume classifications still reflect each transfer's point in time.
+        unknown-=linked
+        return {'amount_sol':(known_lamports+unknown_lamports)/1000000000,
+                'linked_amount_sol':known_lamports/1000000000,'unlinked_amount_sol':unknown_lamports/1000000000,
+                'linked_count':len(linked),'unknown_count':len(unknown),
+                ('recipient_count' if direction=='distribution' else 'sender_count'):len(linked|unknown)}
+
+    @staticmethod
+    def _flow_leg(row):
+        return {**dict(row),'amount_sol':row['lamports']/1000000000}
+
+    def _save_members(self, db, master, kind, event_key, legs):
+        db.executemany("INSERT OR IGNORE INTO flow_signal_members VALUES(?,?,?,?,?)",
+                       [(master,leg['signature'],leg['ordinal'],kind,event_key) for leg in legs])
+
+    def _members(self, db, event_key):
+        return [self._flow_leg(row) for row in db.execute("""SELECT f.* FROM flow_evidence f JOIN flow_signal_members m
+            ON m.master=f.master AND m.signature=f.signature AND m.ordinal=f.ordinal WHERE m.event_key=?
+            ORDER BY f.ts,f.slot,coalesce(f.tx_index,2147483647),f.ordinal,f.signature""",(event_key,))]
+
+    def _net_ingress(self, db, master, recipient, first_ts, last_ts):
+        # Observed direct receipts minus observed direct outflows in this block-time interval.
+        # Fees, unobserved transactions, and the origin of fungible lamports are not inferred.
+        return sum(row['lamports'] if row['recipient']==recipient else -row['lamports'] for row in db.execute("""
+            SELECT sender,recipient,lamports FROM flow_evidence WHERE master=?
+                AND (sender=? OR recipient=?) AND ts BETWEEN ? AND ?""",
+            (master,recipient,recipient,first_ts,last_ts)))/1000000000
+    def _refresh_flow_signal(self, db, master, kind, event_key, now):
+        legs=self._members(db,event_key)
+        if not legs:
+            return
+        totals=self._flow_totals(db,master,legs,kind)
+        first_ts,last_ts=legs[0]['ts'],legs[-1]['ts']
+        net=self._net_ingress(db,master,legs[0]['recipient'],first_ts,last_ts) if kind=='accumulation' else None
+        db.execute("""UPDATE signals SET amount_sol=?,linked_amount_sol=?,unlinked_amount_sol=?,linked_count=?,unknown_count=?,
+                transfer_count=?,recipient_count=?,sender_count=?,evidence_count=?,evidence_json=?,funding_span_sec=?,corrected_at=?,net_amount_sol=?,flow_window_start_ts=?,flow_window_end_ts=?
+            WHERE event_key=?""",(totals['amount_sol'],totals['linked_amount_sol'],totals['unlinked_amount_sol'],
+            totals['linked_count'],totals['unknown_count'],len(legs),totals.get('recipient_count'),totals.get('sender_count'),
+            len(legs),json.dumps(legs[:5],separators=(',',':')),last_ts-first_ts,now,net,first_ts,last_ts,event_key))
     def connect(self):
         db = sqlite3.connect(self.path, timeout=8)
         db.row_factory = sqlite3.Row
@@ -301,6 +497,50 @@ class WatchStore:
                 "SELECT address FROM links WHERE master=? ORDER BY depth,rowid",(master,))
                 if self._allowed_path(db,master,r['address'])]
 
+    def monitor_priorities(self, master):
+        """Prioritize observation work; the score is not a probability of common ownership."""
+        if master in self.excluded:
+            return []
+        now=int(time.time())
+        with closing(self.connect()) as db:
+            active={master:0}
+            active.update((row['address'],depth) for row in db.execute("SELECT address FROM links WHERE master=?",(master,))
+                          if (depth:=self._path_depth(db,master,row['address'])) is not None)
+            observed={}
+            def entry(address):
+                return observed.setdefault(address,{'last_seen':0,'transfer_count':0,'volume_lamports':0})
+            for row in db.execute("""SELECT sender,recipient,last_seen,transfer_count,volume_lamports FROM (
+                    SELECT sender,recipient,max(ts) AS last_seen,count(*) AS transfer_count,total(lamports) AS volume_lamports
+                    FROM flow_evidence WHERE master=? AND ts>=? AND boundary IS NULL AND (sender_linked=1 OR recipient_linked=1)
+                    GROUP BY sender,recipient)""",(master,now-1800)):
+                sender,recipient=row['sender'],row['recipient']
+                if sender in self.excluded or recipient in self.excluded:
+                    continue
+                for address in (sender,recipient):
+                    if address in active or (address==recipient and sender in active):
+                        target=entry(address)
+                        target['last_seen']=max(target['last_seen'],row['last_seen'])
+                        target['transfer_count']+=row['transfer_count']
+                        target['volume_lamports']+=int(row['volume_lamports'])
+            launches={row['creator']:row['last_launch'] for row in db.execute("SELECT creator,max(ts) AS last_launch FROM launches WHERE master=? GROUP BY creator",(master,))}
+        ranked=[]
+        for address in set(active)|set(observed):
+            row=entry(address)
+            recently=max(0,600-max(0,now-row['last_seen']))
+            launch_bonus=3000 if address in launches and abs(now-launches[address])<=600 else 0
+            depth=active.get(address)
+            priority=1000000 if address==master else recently+launch_bonus+min(300,row['transfer_count']*5)+min(300,row['volume_lamports']//10000000)-(depth or 0)*10
+            ranked.append(dict(address=address,depth=depth,active=address in active,priority=priority,**row))
+        ranked.sort(key=lambda row:(-row['priority'],row['address']))
+        return [row for row in ranked if row['active']]+[row for row in ranked if not row['active']][:120]
+
+    def _flow_summary(self, db, master):
+        counts=db.execute("""SELECT count(*) AS observed_edge_count,
+                    coalesce(sum(CASE WHEN boundary IS NOT NULL THEN 1 ELSE 0 END),0) AS boundary_edge_count
+            FROM flow_evidence WHERE master=?""",(master,)).fetchone()
+        addresses=db.execute("""SELECT count(*) FROM (SELECT sender AS address FROM flow_evidence WHERE master=?
+            UNION SELECT recipient FROM flow_evidence WHERE master=?)""",(master,master)).fetchone()[0]
+        return {**dict(counts),'observed_address_count':addresses}
     def matches(self, address):
         if address in self.excluded:
             return []
@@ -327,23 +567,32 @@ class WatchStore:
             db.execute("INSERT INTO cursors VALUES(?,?,?) ON CONFLICT(master,address) "
                        "DO UPDATE SET signature=excluded.signature", (master,address,signature))
 
+    @staticmethod
+    def _historical_signature(db,master,signature):
+        row=db.execute('SELECT historical FROM transaction_observations WHERE master=? AND signature=?',(master,signature)).fetchone()
+        return bool(row and row['historical'])
+
     def _emit(self, db, key, kind, tx, master, event, telegram):
-        fresh=(abs(int(time.time()) - tx['ts']) <= 180)
+        historical=bool(tx.get('historical')) or self._historical_signature(db,master,tx['signature'])
+        fresh=(not historical and abs(int(time.time())-tx['ts'])<=180)
+        telegram=telegram and not historical
         confidence=event.get('confidence','unknown')
         suppressed=kind in ('buy','sell') and confidence in ('weak','unknown')
         delivery='filtered' if telegram and suppressed else 'pending' if telegram else 'off'
         result = db.execute("""
         INSERT OR IGNORE INTO signals(event_key,kind,ts,master,wallet,destination,mint,signature,
           amount_sol,quantity,decimals,venue,telegram,live,confidence,evidence_count,evidence_json,
-            transfer_count,recipient_count,distribution_mode,distribution_window_sec,funding_span_sec,detected_at,flow_role,chain_slot,chain_tx_index,chain_ordinal)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            transfer_count,recipient_count,distribution_mode,distribution_window_sec,funding_span_sec,detected_at,flow_role,chain_slot,chain_tx_index,chain_ordinal,linked_amount_sol,unlinked_amount_sol,linked_count,unknown_count,sender_count,net_amount_sol,amount_semantics,flow_window_start_ts,flow_window_end_ts,historical)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,(key,kind,tx['ts'],master,event['wallet'],event.get('to'),event.get('mint'),tx['signature'],
               event.get('amount_sol'),qtext(event.get('quantity')),event.get('decimals'),
               event.get('venue') or 'Solana',delivery,int(fresh and kind!='sol'),confidence,
               event.get('evidence_count',0),json.dumps(event.get('evidence',[]),separators=(',',':')),
               event.get('transfer_count'),event.get('recipient_count'),event.get('distribution_mode'),
                 event.get('distribution_window_sec'),event.get('funding_span_sec'),
-                event.get('detected_at',int(time.time())),event.get('flow_role'),tx.get('slot'),tx.get('tx_index'),event.get('ordinal',tx.get('ordinal'))))
+                event.get('detected_at',int(time.time())),event.get('flow_role'),tx.get('slot'),tx.get('tx_index'),event.get('ordinal',tx.get('ordinal')),
+                 event.get('linked_amount_sol'),event.get('unlinked_amount_sol'),event.get('linked_count'),event.get('unknown_count'),event.get('sender_count'),
+                 event.get('net_amount_sol'),event.get('amount_semantics'),event.get('flow_window_start_ts'),event.get('flow_window_end_ts'),int(historical)))
         return bool(result.rowcount)
 
     DEFERRED_LIMIT=10000
@@ -376,7 +625,7 @@ class WatchStore:
                 ON CONFLICT(master) DO UPDATE SET expired=expired+excluded.expired,dropped=dropped+excluded.dropped""",
                 (master,expired,dropped))
 
-    def _replay_deferred(self, db, master, candidate_mints, graph_changed, max_depth=4, max_wallets=120):
+    def _replay_deferred(self, db, master, candidate_mints, graph_changed, max_depth=4, max_wallets=120, *, historical=False):
         count=0
         budget=self.DEFERRED_REPLAY_BUDGET
         while budget:
@@ -390,6 +639,9 @@ class WatchStore:
             processed=0
             for row in pending:
                 stamp=json.loads(row['stamp']);event=json.loads(row['payload'])
+                actor_link=db.execute('SELECT signature FROM links WHERE master=? AND address=?',(master,row['actor'])).fetchone()
+                if historical or (actor_link and self._historical_signature(db,master,actor_link['signature'])):
+                    stamp['historical']=True
                 point={**stamp,'ordinal':event['ordinal']}
                 if self.known(db,master,row['actor'],point,inclusive=False) is None:
                     if (row['category']!='transfer' or row['inbound_recorded'] or
@@ -397,6 +649,7 @@ class WatchStore:
                         self.known(db,master,row['recipient'],point,inclusive=False) is None):
                         continue
                     # The receiver has a prior path. Preserve the observed ingress, while the sender remains unknown.
+                    self._record_flow(db,master,stamp,event,False,True)
                     count+=self._emit(db,f"sol:{master}:{stamp['signature']}:{event['ordinal']}",
                                       'sol',stamp,master,{**event,'confidence':'unknown','flow_role':'inbound'},False)
                     db.execute("UPDATE deferred_events SET inbound_recorded=1 WHERE rowid=?",(row['pending_id'],))
@@ -423,51 +676,82 @@ class WatchStore:
         if master in self.excluded: return 0
         with self.write() as db:
             db.execute("BEGIN IMMEDIATE")
+            historical=bool(tx.get('historical'))
+            db.execute('INSERT OR IGNORE INTO transaction_observations VALUES(?,?,?)',(master,tx['signature'],int(historical)))
+            telegram=telegram and not historical
             self._prune_deferred(db,master)
             candidate_mints=set()
             graph_changed=set()
             count=self._ingest_locked(db,master,tx,transfers,pump,telegram,candidate_mints,graph_changed,max_depth,max_wallets)
             if graph_changed:
-                count+=self._replay_deferred(db,master,candidate_mints,graph_changed,max_depth,max_wallets)
+                count+=self._replay_deferred(db,master,candidate_mints,graph_changed,max_depth,max_wallets,historical=historical)
             self._reconsider(db,master,candidate_mints,graph_changed)
-            count+=self._promote_mints(db,master,candidate_mints,telegram)
+            count+=self._promote_mints(db,master,candidate_mints,telegram,
+                                        historical=historical and (bool(transfers) or any(ev['kind']!='migration' for ev in pump)))
             self._prune_deferred(db,master)
             db.execute("DELETE FROM candidates WHERE seen_at < ? AND master=?", (int(time.time())-7*86400,master))
             return count
+
+    def confirm_migration(self,master,tx,event,*,telegram=False):
+        if master in self.excluded or event.get('kind')!='migration':
+            return 0
+        with self.write() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM launches WHERE master=? AND mint=?",(master,event.get('mint'))).fetchone():
+                return 0
+            db.execute('INSERT OR IGNORE INTO transaction_observations VALUES(?,?,?)',
+                       (master,tx['signature'],int(bool(tx.get('historical')))))
+            candidate_mints=set()
+            count=self._ingest_locked(db,master,tx,[],[event],False,candidate_mints,set(),4,120)
+            # Migration is a prerequisite, not a trade alert. A pending trade keeps its own
+            # observed historical/live provenance regardless of when its pool proof arrives.
+            return count+self._promote_mints(db,master,candidate_mints,telegram)
 
     def _ingest_locked(self,db,master,tx,transfers,pump,telegram,candidate_mints,graph_changed,max_depth,max_wallets):
         slot=tx['slot']
         count=0
         for transfer in sorted(transfers,key=lambda row:row['ordinal']):
-            sender,target = transfer['wallet'],transfer['to']
+            sender,target=transfer['wallet'],transfer['to']
             point={**tx,'ordinal':transfer['ordinal']}
-            if sender==target or transfer['amount_sol'] < 0.00001:
+            lamports=self._lamports(transfer)
+            if sender==target or not lamports:
                 continue
-            if sender in self.exchange_labels or target in self.exchange_labels:
-                # Only record transfers at an already-known cluster boundary; never traverse the exchange.
-                if sender in self.exchange_labels:
-                    linked=self.known(db,master,target,point,inclusive=False)
-                    evidence=self.confidence(db,master,target,point)
-                else:
-                    linked=self.known(db,master,sender,point,inclusive=False)
-                    evidence=self.confidence(db,master,sender,point)
-                if linked is not None:
-                    count+=self._emit(db,f"sol:{master}:{tx['signature']}:{transfer['ordinal']}",
-                                     'sol',tx,master,{**transfer,**evidence,'flow_role':'exchange_boundary'},False)
+            prior=db.execute("SELECT sender,recipient,lamports,slot FROM flow_evidence WHERE master=? AND signature=? AND ordinal=?",
+                             (master,tx['signature'],transfer['ordinal'])).fetchone()
+            if prior and tuple(prior)!=(sender,target,lamports,slot):
                 continue
-            if sender in self.excluded or target in self.excluded:
-                continue
+            transfer={**transfer,'amount_sol':lamports/1000000000}
             depth=self.known(db,master,sender,point,inclusive=False)
+            receiver_depth=self.known(db,master,target,point,inclusive=False)
+            if sender in self.excluded or target in self.excluded:
+                # Record only the observed boundary, never extend the cluster through common services.
+                if depth is not None or receiver_depth is not None:
+                    exchange=sender in self.exchange_labels or target in self.exchange_labels
+                    self._record_flow(db,master,tx,transfer,depth is not None,receiver_depth is not None,
+                                      'exchange' if exchange else 'service')
+                    if exchange and lamports>=10000:
+                        evidence=self.confidence(db,master,target if depth is None else sender,point)
+                        count+=self._emit(db,f"sol:{master}:{tx['signature']}:{transfer['ordinal']}",
+                            'sol',tx,master,{**transfer,**evidence,'flow_role':'exchange_boundary'},False)
+                continue
             if depth is None:
-                is_inbound=self.known(db,master,target,point,inclusive=False) is not None
+                is_inbound=receiver_depth is not None
+                if is_inbound or self._prior_observed_recipient(db,master,sender,point) or self._prior_observed_recipient(db,master,target,point):
+                    self._record_flow(db,master,tx,transfer,False,is_inbound)
+                if lamports<10000:
+                    continue
                 self._defer(db,master,tx,transfer,"transfer",max_depth,max_wallets,inbound_recorded=is_inbound)
-                # An incoming transfer is chain evidence, not proof the sender belongs to the cluster.
+                # Incoming funds are chain evidence, not proof the sender belongs to the cluster.
                 if is_inbound:
                     count+=self._emit(db,f"sol:{master}:{tx['signature']}:{transfer['ordinal']}",
                                      'sol',tx,master,{**transfer,'confidence':'unknown','flow_role':'inbound'},False)
                 continue
             db.execute("DELETE FROM deferred_events WHERE master=? AND signature=? AND ordinal=? AND category='transfer'",(master,tx['signature'],transfer['ordinal']))
             if target != master and db.execute("SELECT 1 FROM watches WHERE address=?", (target,)).fetchone():
+                self._record_flow(db,master,tx,transfer,True,receiver_depth is not None,'other_watch')
+                continue
+            if lamports<10000:
+                self._record_flow(db,master,tx,transfer,True,receiver_depth is not None)
                 continue
             wide_fanout=sender!=master and db.execute("""
                 SELECT COUNT(DISTINCT recipient) FROM funding_evidence
@@ -479,9 +763,11 @@ class WatchStore:
                 if repaired:
                     graph_changed.add(target)
                 db.execute("""
-                    INSERT OR IGNORE INTO funding_evidence
-                    (master,sender,recipient,signature,slot,tx_index,ordinal,amount_sol,ts)
-                    VALUES(?,?,?,?,?,?,?,?,?)
+                    INSERT INTO funding_evidence(master,sender,recipient,signature,slot,tx_index,ordinal,amount_sol,ts)
+                    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(master,signature,ordinal) DO UPDATE SET
+                    tx_index=coalesce(funding_evidence.tx_index,excluded.tx_index)
+                    WHERE funding_evidence.sender=excluded.sender AND funding_evidence.recipient=excluded.recipient
+                      AND funding_evidence.slot=excluded.slot AND funding_evidence.amount_sol=excluded.amount_sol
                 """,(master,sender,target,tx['signature'],slot,tx.get('tx_index'),transfer['ordinal'],
                       transfer['amount_sol'],tx['ts']))
                 if depth<max_depth and not wide_fanout and self.known(db,master,target,point,inclusive=False) is None:
@@ -500,29 +786,21 @@ class WatchStore:
                           transfer['ordinal'],connected_count,max_wallets,int(reparent))).rowcount
                     if linked:
                         graph_changed.add(target)
-            if self.known(db,master,target,point) is None:
-                # Depth, fanout and wallet caps limit expansion, not actual transfer evidence.
-                count+=self._emit(db,f"sol:{master}:{tx['signature']}:{transfer['ordinal']}",
-                                 'sol',tx,master,{**transfer,**self.confidence(db,master,sender,point),
-                                                  'flow_role':'outbound_unlinked'},False)
-                continue
+            linked_target=self.known(db,master,target,point) is not None
             evidence=self.confidence(db,master,sender,point)
-            role='return' if target==master else 'transfer'
+            queued=self._record_flow(db,master,tx,transfer,True,linked_target)
+            if queued and evidence['confidence'] in ('master','corroborated'):
+                db.execute("INSERT OR IGNORE INTO sequential_legs(master,sender,recipient,signature,ordinal,ts,slot,tx_index,amount_sol) VALUES(?,?,?,?,?,?,?,?,?)",
+                           (master,sender,target,tx['signature'],transfer['ordinal'],tx['ts'],slot,tx.get('tx_index'),transfer['amount_sol']))
+            role='return' if target==master else 'transfer' if linked_target else 'outbound_unlinked'
             updated=self._emit(db,f"sol:{master}:{tx['signature']}:{transfer['ordinal']}",
                                'sol',tx,master,{**transfer,**evidence,'flow_role':role},False)
             count+=updated
             if not updated:
-                updated=bool(db.execute("""UPDATE signals SET confidence=?,evidence_count=?,evidence_json=?,flow_role=?
+                db.execute("""UPDATE signals SET confidence=?,evidence_count=?,evidence_json=?,flow_role=?
                     WHERE event_key=? AND flow_role='inbound'""",
                     (evidence['confidence'],evidence['evidence_count'],json.dumps(evidence['evidence'],separators=(',',':')),
-                     role,f"sol:{master}:{tx['signature']}:{transfer['ordinal']}")).rowcount)
-            if updated and target!=master and transfer['amount_sol']>=.005 and not wide_fanout:
-                db.execute("INSERT OR IGNORE INTO distribution_queue VALUES(?,?,?,?,?,?,?)",
-                           (master,tx['signature'],transfer['ordinal'],tx['ts'],sender,target,transfer['amount_sol']))
-                # The slow detector keeps exact order and runs only on plausible cluster funding.
-                if evidence['confidence'] in ('master','corroborated'):
-                    db.execute("INSERT OR IGNORE INTO sequential_legs(master,sender,recipient,signature,ordinal,ts,slot,tx_index,amount_sol) VALUES(?,?,?,?,?,?,?,?,?)",
-                               (master,sender,target,tx['signature'],transfer['ordinal'],tx['ts'],slot,tx.get('tx_index'),transfer['amount_sol']))
+                     role,f"sol:{master}:{tx['signature']}:{transfer['ordinal']}"))
             for row in db.execute("SELECT DISTINCT mint FROM candidates WHERE master=? AND wallet=?",(master,target)):
                 candidate_mints.add(row['mint'])
         for event in pump:
@@ -543,12 +821,23 @@ class WatchStore:
                     enriched={**event,**self.confidence(db,master,event['wallet'],point)}
                     count+=self._emit(db,f"launch:{master}:{mint}",'launch',tx,master,enriched,telegram)
             elif kind=='migration' and event.get('pool'):
+                if event.get('pool_verified') is not True:
+                    continue
+                try:
+                    if canonical_pool(mint,event.get('quote_mint'))!=event['pool']:
+                        continue
+                except (TypeError,ValueError):
+                    continue
                 db.execute("""
-                    INSERT INTO migrations(master,mint,pool,signature,slot,tx_index,ordinal) VALUES(?,?,?,?,?,?,?)
-                    ON CONFLICT(master,mint,pool) DO UPDATE SET tx_index=coalesce(migrations.tx_index,excluded.tx_index),
-                    ordinal=coalesce(migrations.ordinal,excluded.ordinal)
-                    WHERE migrations.signature=excluded.signature
-                """,(master,mint,event['pool'],tx['signature'],slot,tx.get('tx_index'),event['ordinal']))
+                    INSERT INTO migrations(master,mint,pool,signature,slot,tx_index,ordinal,verified,quote_mint)
+                    VALUES(?,?,?,?,?,?,?,1,?)
+                    ON CONFLICT(master,mint,pool) DO UPDATE SET signature=excluded.signature,slot=excluded.slot,
+                        tx_index=coalesce(excluded.tx_index,migrations.tx_index),
+                        ordinal=coalesce(excluded.ordinal,migrations.ordinal),verified=1,quote_mint=excluded.quote_mint
+                    WHERE migrations.verified=0 OR migrations.signature=excluded.signature OR
+                        excluded.slot<migrations.slot OR (excluded.slot=migrations.slot AND
+                        excluded.tx_index IS NOT NULL AND migrations.tx_index IS NOT NULL AND excluded.tx_index<migrations.tx_index)
+                """,(master,mint,event['pool'],tx['signature'],slot,tx.get('tx_index'),event['ordinal'],event['quote_mint']))
             elif kind in ('buy','sell'):
                 if self.known(db,master,event['wallet'],point,inclusive=False) is None:
                     self._defer(db,master,tx,event,"pump",max_depth,max_wallets)
@@ -571,24 +860,24 @@ class WatchStore:
             candidate_mints.add(mint)
         return count
 
-    def _promote_mints(self,db,master,candidate_mints,telegram):
+    def _promote_mints(self,db,master,candidate_mints,telegram,*,historical=False):
         count=0
         for mint in candidate_mints:
             launch=db.execute("SELECT * FROM launches WHERE master=? AND mint=?", (master,mint)).fetchone()
             if launch:
-                migrations=db.execute("SELECT * FROM migrations WHERE master=? AND mint=? AND slot>=? "
+                migrations=db.execute("SELECT * FROM migrations WHERE master=? AND mint=? AND slot>=? AND verified=1 "
                                       "ORDER BY slot,coalesce(tx_index,2147483647),ordinal", (master,mint,launch['slot']))
                 for row in migrations:
                     move=dict(row)
                     if self.before(dict(launch),move):
-                        db.execute("UPDATE launches SET pool=?,pool_slot=?,pool_signature=?,pool_tx_index=?,pool_ordinal=? "
+                        db.execute("UPDATE launches SET pool=?,pool_slot=?,pool_signature=?,pool_tx_index=?,pool_ordinal=?,pool_verified=1 "
                                    "WHERE master=? AND mint=?",
                                    (move['pool'],move['slot'],move['signature'],move['tx_index'],move['ordinal'],master,mint))
                         break
-            count+=self._promote(db,master,mint,telegram)
+            count+=self._promote(db,master,mint,telegram,historical=historical)
         return count
 
-    def _promote(self, db, master, mint, telegram):
+    def _promote(self, db, master, mint, telegram, *, historical=False):
         raw=db.execute("SELECT * FROM launches WHERE master=? AND mint=?", (master,mint)).fetchone()
         if not raw:
             return 0
@@ -608,7 +897,7 @@ class WatchStore:
                 if not self.before(launch,trade) or self.known(db,master,trade['wallet'],trade,inclusive=False) is None:
                     continue
                 if trade['venue']=='PumpSwap':
-                    if not launch['pool'] or trade['pool']!=launch['pool']:
+                    if not launch['pool_verified'] or not launch['pool'] or trade['pool']!=launch['pool']:
                         continue
                     move={'slot':launch['pool_slot'],'signature':launch['pool_signature'],
                           'tx_index':launch['pool_tx_index'],'ordinal':launch['pool_ordinal']}
@@ -617,7 +906,9 @@ class WatchStore:
                 elif trade['venue']!='pump.fun':
                     continue
                 evidence=self.confidence(db,master,trade['wallet'],trade)
-                fresh=abs(int(time.time())-trade['ts'])<=180
+                trade_historical=historical or self._historical_signature(db,master,trade['signature'])
+                trade['historical']=trade_historical
+                fresh=not trade_historical and abs(int(time.time())-trade['ts'])<=180
                 if previous:
                     prior=dict(slot=previous['chain_slot'],tx_index=previous['chain_tx_index'],ordinal=previous['chain_ordinal'],
                                signature=previous['signature'])
@@ -627,12 +918,12 @@ class WatchStore:
                         prior=dict(old) if old else None
                     if prior and self.before(trade,prior):
                         db.execute("""UPDATE signals SET ts=?,wallet=?,signature=?,amount_sol=?,quantity=?,decimals=?,
-                                      venue=?,confidence=?,evidence_count=?,evidence_json=?,detected_at=?,live=?,chain_slot=?,chain_tx_index=?,chain_ordinal=?,corrected_at=?
+                                      venue=?,confidence=?,evidence_count=?,evidence_json=?,detected_at=?,live=?,historical=?,telegram=CASE WHEN ?=1 AND telegram='pending' THEN 'off' ELSE telegram END,chain_slot=?,chain_tx_index=?,chain_ordinal=?,corrected_at=?
                                       WHERE event_key=?""",
                                    (trade['ts'],trade['wallet'],trade['signature'],trade.get('amount_sol'),
                                     qtext(trade.get('quantity')),trade.get('decimals'),trade['venue'],
                                     evidence['confidence'],evidence.get('evidence_count',0),
-                                    json.dumps(evidence.get('evidence',[]),separators=(',',':')),int(time.time()),int(fresh),
+                                    json.dumps(evidence.get('evidence',[]),separators=(',',':')),int(time.time()),int(fresh),int(trade_historical),int(trade_historical),
                                     trade['slot'],trade.get('tx_index'),trade['ordinal'],int(time.time()),key))
                 else:
                     count+=self._emit(db,key,kind,trade,master,{**trade,**evidence},telegram and fresh)
@@ -655,92 +946,199 @@ class WatchStore:
                 self._reconsider(db,master,candidate_mints,graph_changed)
                 count+=self._promote_mints(db,master,candidate_mints,False)
                 self._prune_deferred(db,master)
-            senders=db.execute("SELECT DISTINCT master,sender FROM distribution_queue WHERE ts<=?",(now-15,)).fetchall()
+            count+=self._extend_distributions(db,now)
+            senders=db.execute("SELECT DISTINCT master,sender FROM flow_evidence WHERE distribution_status=1 AND ts<=?",(now,)).fetchall()
             for row in senders:
                 master,sender=row['master'],row['sender']
                 for _ in range(50):
-                    first=db.execute("SELECT MIN(ts) FROM distribution_queue WHERE master=? AND sender=?",(master,sender)).fetchone()[0]
-                    if first is None or first+15>now:
+                    first=db.execute("SELECT MIN(ts) FROM flow_evidence WHERE master=? AND sender=? AND distribution_status=1",(master,sender)).fetchone()[0]
+                    if first is None or first>now:
                         break
-                    legs=[dict(row) for row in db.execute("""
-                        SELECT * FROM distribution_queue WHERE master=? AND sender=? AND ts BETWEEN ? AND ?
-                        ORDER BY ts,signature,ordinal
-                    """,(master,sender,first,first+15))]
-                    legs=[leg for leg in legs if self._allowed_path(db,master,leg['sender']) and self._allowed_path(db,master,leg['recipient'])]
-                    recipients=len({leg['recipient'] for leg in legs})
-                    if recipients>=3:
+                    observed=[self._flow_leg(row) for row in db.execute("""SELECT f.* FROM flow_evidence f
+                        WHERE f.master=? AND f.sender=? AND f.distribution_status IN (1,2) AND f.ts BETWEEN ? AND ?
+                          AND NOT EXISTS(SELECT 1 FROM flow_signal_members m WHERE m.master=f.master AND m.signature=f.signature
+                            AND m.ordinal=f.ordinal AND m.kind='distribution')
+                        ORDER BY f.ts,f.slot,coalesce(f.tx_index,2147483647),f.ordinal,f.signature
+                    """,(master,sender,first-15,min(now,first+15)))]
+                    observed=[leg for leg in observed if self._eligible_flow(db,master,leg,'distribution')]
+                    legs=[]; meaningful=set()
+                    # Late observations can complete an earlier, previously insufficient window.
+                    for anchor in sorted({leg['ts'] for leg in observed if leg['ts']<=first}):
+                        candidates=[leg for leg in observed if anchor<=leg['ts']<=anchor+15]
+                        recipients={leg['recipient'] for leg in candidates if leg['lamports']>=5000000}
+                        if len(recipients)>=3:
+                            legs,meaningful=candidates,recipients
+                            break
+                    if len(meaningful)>=3:
                         first_leg,last_leg=legs[0],legs[-1]
-                        anchor=db.execute("SELECT * FROM funding_evidence WHERE master=? AND sender=? AND recipient=? AND signature=? AND ordinal=?",
-                                          (master,sender,first_leg['recipient'],first_leg['signature'],first_leg['ordinal'])).fetchone()
-                        confidence=(self.confidence(db,master,sender,dict(anchor))['confidence'] if anchor else
-                                    'master' if sender==master else 'unknown')
-                        event=dict(wallet=sender,amount_sol=round(sum(leg['amount_sol'] for leg in legs),9),
-                                   confidence=confidence,evidence_count=len(legs),evidence=legs[:5],
-                                   transfer_count=len(legs),recipient_count=recipients,
-                                   distribution_mode='burst',distribution_window_sec=15,
+                        totals=self._flow_totals(db,master,legs,'distribution')
+                        confidence=self.confidence(db,master,sender,first_leg)['confidence']
+                        event=dict(wallet=sender,**totals,confidence=confidence,evidence_count=len(legs),evidence=legs[:5],
+                                   transfer_count=len(legs),distribution_mode='burst',distribution_window_sec=15,amount_semantics='direct_outflow_gross',
+                                   flow_window_start_ts=first_leg['ts'],flow_window_end_ts=last_leg['ts'],
                                    funding_span_sec=last_leg['ts']-first_leg['ts'],detected_at=now)
-                        stamp={'signature':first_leg['signature'],'ts':last_leg['ts']}
-                        count+=self._emit(db,f"distribution:{master}:{first_leg['signature']}:{first_leg['ordinal']}",
-                                          'distribution',stamp,master,event,telegram and abs(now-stamp['ts'])<=180)
+                        stamp={**last_leg,'signature':first_leg['signature']}
+                        # The signal is anchored to the first evidence signature, with the last observed block time.
+                        stamp.update(slot=first_leg['slot'],tx_index=first_leg['tx_index'],ordinal=first_leg['ordinal'],
+                                     historical=any(leg.get('historical') for leg in legs))
+                        key=f"distribution:{master}:{first_leg['signature']}:{first_leg['ordinal']}"
+                        count+=self._emit(db,key,'distribution',stamp,master,event,telegram and abs(now-stamp['ts'])<=180)
+                        self._save_members(db,master,'distribution',key,legs)
+                        db.execute("INSERT OR IGNORE INTO distribution_episodes VALUES(?,?,?,?)",(master,sender,first_leg['ts'],key))
+                        db.executemany("UPDATE flow_evidence SET distribution_status=2 WHERE master=? AND signature=? AND ordinal=?",
+                                       [(master,leg['signature'],leg['ordinal']) for leg in legs])
                         db.executemany("UPDATE sequential_legs SET covered=1 WHERE master=? AND signature=? AND ordinal=?",
                                        [(master,leg['signature'],leg['ordinal']) for leg in legs])
-                    db.execute("DELETE FROM distribution_queue WHERE master=? AND sender=? AND ts BETWEEN ? AND ?",
-                               (master,sender,first,first+15))
+                        continue
+                    elif first+15>now:
+                        break
+                    db.execute("UPDATE flow_evidence SET distribution_status=2 WHERE master=? AND sender=? AND distribution_status=1 AND ts BETWEEN ? AND ?",
+                               (master,sender,first,min(now,first+15)))
             count+=self._flush_sequential(db,now,telegram)
+            count+=self._flush_accumulations(db,now,telegram)
         return count
 
+    def _extend_distributions(self, db, now):
+        # Emit once at the confirmed recipient threshold, then incorporate additional direct legs in the same window.
+        episodes=db.execute("""SELECT DISTINCT ep.*,s.flow_window_end_ts FROM distribution_episodes ep JOIN signals s
+                ON s.event_key=ep.event_key JOIN flow_evidence f ON f.master=ep.master AND f.sender=ep.sender
+            WHERE f.distribution_status=1 AND f.ts<=? AND f.ts BETWEEN s.flow_window_end_ts-15 AND ep.first_ts+15
+            ORDER BY ep.first_ts""",(now,)).fetchall()
+        for ep in episodes:
+            master,sender=ep['master'],ep['sender']
+            rows=[self._flow_leg(row) for row in db.execute("""SELECT * FROM flow_evidence
+                WHERE master=? AND sender=? AND distribution_status=1 AND ts BETWEEN ? AND ?
+                ORDER BY ts,slot,coalesce(tx_index,2147483647),ordinal,signature""",
+                (master,sender,ep['flow_window_end_ts']-15,min(now,ep['first_ts']+15)))]
+            legs=[leg for leg in rows if self._eligible_flow(db,master,leg,'distribution')]
+            if legs:
+                anchor=min(ep['first_ts'],legs[0]['ts'])
+                legs=[leg for leg in legs if anchor<=leg['ts']<=anchor+15]
+                self._save_members(db,master,'distribution',ep['event_key'],legs)
+                self._refresh_flow_signal(db,master,'distribution',ep['event_key'],now)
+                db.execute("UPDATE distribution_episodes SET first_ts=? WHERE master=? AND sender=? AND event_key=?",(anchor,master,sender,ep['event_key']))
+                db.executemany("UPDATE sequential_legs SET covered=1 WHERE master=? AND signature=? AND ordinal=?",
+                               [(master,leg['signature'],leg['ordinal']) for leg in legs])
+                db.executemany("UPDATE flow_evidence SET distribution_status=2 WHERE master=? AND signature=? AND ordinal=?",
+                               [(master,leg['signature'],leg['ordinal']) for leg in legs])
+        return 0
     def _flush_sequential(self, db, now, telegram):
-        # Wait for the burst queue before using a funding leg; the same evidence cannot alert twice.
+        # A burst takes precedence; each direct edge can belong to at most one distribution signal.
         pending=db.execute("""
-            SELECT l.* FROM sequential_legs l WHERE l.processed=0 AND l.ts<=?
-              AND NOT EXISTS (SELECT 1 FROM distribution_queue q
-                WHERE q.master=l.master AND q.signature=l.signature AND q.ordinal=l.ordinal)
-            ORDER BY slot,coalesce(tx_index,2147483647),ordinal,signature LIMIT 500
+            SELECT l.*,f.lamports,f.boundary,f.historical FROM sequential_legs l JOIN flow_evidence f
+              ON f.master=l.master AND f.signature=l.signature AND f.ordinal=l.ordinal
+            WHERE l.processed=0 AND l.ts<=? AND f.distribution_status=2
+            ORDER BY l.slot,coalesce(l.tx_index,2147483647),l.ordinal,l.signature LIMIT 500
         """,(now-15,)).fetchall()
         count=0
         for raw in pending:
             leg=dict(raw); master,sender,stamp=leg['master'],leg['sender'],leg['ts']
             db.execute("UPDATE sequential_legs SET processed=1 WHERE master=? AND signature=? AND ordinal=?",
                        (master,leg['signature'],leg['ordinal']))
-            if leg['covered'] or not self._allowed_path(db,master,sender) or not self._allowed_path(db,master,leg['recipient']):
+            if leg['covered'] or not self._eligible_flow(db,master,leg,'distribution'):
                 continue
             if self.confidence(db,master,sender,leg)['confidence'] not in ('master','corroborated'):
                 continue
-            prev=db.execute("SELECT last_alert_ts FROM sequential_alerts WHERE master=? AND sender=?",(master,sender)).fetchone()
-            if prev and stamp<=prev[0]+300:
+            prev=db.execute("SELECT last_alert_ts,event_key FROM sequential_alerts WHERE master=? AND sender=?",(master,sender)).fetchone()
+            if prev and stamp<=prev['last_alert_ts']+300:
+                if prev['event_key'] and stamp>=prev['last_alert_ts']:
+                    old=self._members(db,prev['event_key'])
+                    if old and self.before(old[-1],leg):
+                        self._save_members(db,master,'distribution',prev['event_key'],[leg])
+                        self._refresh_flow_signal(db,master,'distribution',prev['event_key'],now)
+                        db.execute("UPDATE sequential_legs SET covered=1 WHERE master=? AND signature=? AND ordinal=?",
+                                   (master,leg['signature'],leg['ordinal']))
                 continue
-            rows=db.execute("""
-                SELECT * FROM sequential_legs WHERE master=? AND sender=? AND processed=1 AND covered=0
-                  AND ts BETWEEN ? AND ?
-                ORDER BY slot,coalesce(tx_index,2147483647),ordinal,signature
+            rows=db.execute("""SELECT l.*,f.lamports,f.boundary,f.historical FROM sequential_legs l JOIN flow_evidence f
+                ON f.master=l.master AND f.signature=l.signature AND f.ordinal=l.ordinal
+                WHERE l.master=? AND l.sender=? AND l.processed=1 AND l.covered=0 AND l.ts BETWEEN ? AND ?
+                ORDER BY l.slot,coalesce(l.tx_index,2147483647),l.ordinal,l.signature
             """,(master,sender,stamp-300,stamp))
-            legs=[dict(row) for row in rows if self.before(dict(row),leg,inclusive=True) and self._allowed_path(db,master,row['recipient'])]
-            recipients=len({row['recipient'] for row in legs})
-            if recipients<3 or not legs:
+            legs=[dict(row) for row in rows if self.before(dict(row),leg,inclusive=True) and self._eligible_flow(db,master,dict(row),'distribution')]
+            recipients={row['recipient'] for row in legs if row['lamports']>=5000000}
+            if len(recipients)<3 or not legs:
                 continue
             first=legs[0]
             span=stamp-first['ts']
             if span<=15:
                 continue
-            event={**self.confidence(db,master,sender,leg),
-                   'wallet':sender,'amount_sol':round(sum(item['amount_sol'] for item in legs),9),
-                   'distribution_mode':'sequential','distribution_window_sec':300,'funding_span_sec':span,
-                   'detected_at':now,'transfer_count':len(legs),'recipient_count':recipients,
-                   'evidence_count':len(legs),'evidence':legs[:5]}
-            emitted=self._emit(db,f"sequential:{master}:{sender}:{leg['signature']}:{leg['ordinal']}",
-                               'distribution',leg,master,event,telegram and abs(now-stamp)<=180)
+            totals=self._flow_totals(db,master,legs,'distribution')
+            event={**self.confidence(db,master,sender,leg),**totals,
+                   'wallet':sender,'distribution_mode':'sequential','distribution_window_sec':300,'funding_span_sec':span,
+                   'amount_semantics':'direct_outflow_gross','flow_window_start_ts':first['ts'],'flow_window_end_ts':stamp,
+                   'detected_at':now,'transfer_count':len(legs),'evidence_count':len(legs),'evidence':legs[:5]}
+            key=f"sequential:{master}:{sender}:{leg['signature']}:{leg['ordinal']}"
+            emitted=self._emit(db,key,'distribution',{**leg,'historical':any(item.get('historical') for item in legs)},master,event,telegram and abs(now-stamp)<=180)
             if emitted:
                 count+=1
-                db.execute("INSERT INTO sequential_alerts VALUES(?,?,?) ON CONFLICT(master,sender) DO UPDATE SET last_alert_ts=max(last_alert_ts,excluded.last_alert_ts)",
-                           (master,sender,stamp))
+                self._save_members(db,master,'distribution',key,legs)
+                db.execute("""INSERT INTO sequential_alerts(master,sender,last_alert_ts,event_key) VALUES(?,?,?,?)
+                    ON CONFLICT(master,sender) DO UPDATE SET last_alert_ts=excluded.last_alert_ts,event_key=excluded.event_key""",
+                           (master,sender,stamp,key))
                 db.executemany("UPDATE sequential_legs SET covered=1 WHERE master=? AND signature=? AND ordinal=?",
                                [(master,item['signature'],item['ordinal']) for item in legs])
-        # Preserve evidence needed by unfinished historical batches and keep a bounded live window.
         oldest=db.execute("SELECT MIN(ts) FROM sequential_legs WHERE processed=0").fetchone()[0]
         cutoff=min(now-1800,oldest-300) if oldest is not None else now-1800
         db.execute("DELETE FROM sequential_legs WHERE processed=1 AND ts<?",(cutoff,))
         return count
 
+    def _flush_accumulations(self, db, now, telegram):
+        # Group only direct credits to a single receiver; relay hops and service boundaries cannot inflate this amount.
+        maturity=now-15
+        receivers=db.execute("""SELECT master,recipient FROM flow_evidence WHERE accumulation_status=1 AND ts<=?
+            GROUP BY master,recipient HAVING count(DISTINCT CASE WHEN lamports>=5000000 THEN sender END)>=3
+            UNION SELECT f.master,f.recipient FROM flow_evidence f JOIN accumulation_episodes ep
+                ON ep.master=f.master AND ep.recipient=f.recipient
+                WHERE f.accumulation_status=1 AND f.ts BETWEEN ep.first_ts AND ep.first_ts+300 AND f.ts<=?""",
+            (maturity,maturity)).fetchall()
+        count=0
+        for item in receivers:
+            master,recipient=item['master'],item['recipient']
+            def pending(first,last):
+                return [self._flow_leg(row) for row in db.execute("""SELECT * FROM flow_evidence
+                    WHERE master=? AND recipient=? AND accumulation_status=1 AND ts BETWEEN ? AND ?
+                    ORDER BY ts,slot,coalesce(tx_index,2147483647),ordinal,signature""",(master,recipient,first,last))]
+            def done(legs):
+                db.executemany("UPDATE flow_evidence SET accumulation_status=2 WHERE master=? AND signature=? AND ordinal=?",
+                               [(master,leg['signature'],leg['ordinal']) for leg in legs])
+            episode=db.execute("SELECT * FROM accumulation_episodes WHERE master=? AND recipient=?",(master,recipient)).fetchone()
+            if episode:
+                observed=pending(episode['first_ts'],min(maturity,episode['first_ts']+300))
+                legs=[leg for leg in observed if self._eligible_flow(db,master,leg,'accumulation')]
+                if legs:
+                    self._save_members(db,master,'accumulation',episode['event_key'],legs)
+                    self._refresh_flow_signal(db,master,'accumulation',episode['event_key'],now)
+                done(observed)
+            for _ in range(50):
+                first=db.execute("SELECT MIN(ts) FROM flow_evidence WHERE master=? AND recipient=? AND accumulation_status=1 AND ts<=?",
+                                 (master,recipient,maturity)).fetchone()[0]
+                if first is None:
+                    break
+                observed=pending(first,min(maturity,first+300))
+                legs=[leg for leg in observed if self._eligible_flow(db,master,leg,'accumulation')]
+                senders={leg['sender'] for leg in legs if leg['lamports']>=5000000}
+                if len(senders)<3:
+                    if first+300>=maturity:
+                        break
+                    done([leg for leg in observed if leg['ts']==first])
+                    continue
+                first_leg,last_leg=legs[0],legs[-1]
+                totals=self._flow_totals(db,master,legs,'accumulation')
+                confidence=self.confidence(db,master,recipient,last_leg)['confidence']
+                event=dict(wallet=recipient,to=recipient,**totals,confidence=confidence,evidence_count=len(legs),evidence=legs[:5],
+                           transfer_count=len(legs),recipient_count=1,flow_role='accumulation',distribution_mode='direct_ingress',
+                           amount_semantics='direct_ingress_gross',flow_window_start_ts=first_leg['ts'],flow_window_end_ts=last_leg['ts'],
+                           net_amount_sol=self._net_ingress(db,master,recipient,first_leg['ts'],last_leg['ts']),
+                           distribution_window_sec=300,funding_span_sec=last_leg['ts']-first_leg['ts'],detected_at=now)
+                key=f"accumulation:{master}:{recipient}:{first_leg['signature']}:{first_leg['ordinal']}"
+                count+=self._emit(db,key,'accumulation',{**last_leg,'historical':any(leg.get('historical') for leg in legs)},master,event,telegram and abs(now-last_leg['ts'])<=180)
+                self._save_members(db,master,'accumulation',key,legs)
+                db.execute("""INSERT INTO accumulation_episodes VALUES(?,?,?,?) ON CONFLICT(master,recipient)
+                    DO UPDATE SET first_ts=excluded.first_ts,event_key=excluded.event_key""",(master,recipient,first,key))
+                done(observed)
+        # Old sparse incoming legs remain in the evidence graph; only their aggregation work expires.
+        db.execute("UPDATE flow_evidence SET accumulation_status=2 WHERE accumulation_status=1 AND ts<?",(maturity-300,))
+        return count
     def _decode_event(self,event):
         event['evidence']=json.loads(event.pop('evidence_json'))
         event['wallet_exchange']=self.exchange_labels.get(event['wallet'])
@@ -752,7 +1150,7 @@ class WatchStore:
             raise ValueError('Enter a valid Solana public address.')
         answer={'address':address,'matches':[],'exchange':self.exchange_labels.get(address),
                 'service':self.service_labels.get(address),'excluded':address in self.excluded,
-                'local_only':True,'truncated':False}
+                'local_only':True,'truncated':False,'observed_edges':[],'observed_edges_truncated':False}
         if address in self.excluded:
             return answer
         with closing(self.connect()) as db:
@@ -762,6 +1160,11 @@ class WatchStore:
                 (SELECT 1 FROM links WHERE master=w.address AND address=?)
                 ORDER BY CASE WHEN w.address=? THEN 0 ELSE 1 END,w.address LIMIT 31
             """,(address,address,address)).fetchall()
+            observed=db.execute("""SELECT f.*,w.label AS cluster FROM flow_evidence f JOIN watches w ON w.address=f.master
+                WHERE f.sender=? OR f.recipient=? ORDER BY f.slot DESC,coalesce(f.tx_index,-1) DESC,f.ordinal DESC LIMIT 101""",
+                (address,address)).fetchall()
+            answer['observed_edges_truncated']=len(observed)>100
+            answer['observed_edges']=[self._flow_leg(row) for row in observed[:100]]
             answer['truncated']=len(candidates)>30
             for watch in candidates[:30]:
                 master=watch['address']
@@ -803,7 +1206,7 @@ class WatchStore:
     def cluster_history(self,master,kind='all',before=None,limit=100):
         if not valid_address(master):
             raise ValueError('Enter a valid saved master address.')
-        if kind not in ('all','sol','distribution','launch','buy','sell') or type(limit) is not int or not 1<=limit<=100:
+        if kind not in ('all','sol','distribution','accumulation','launch','buy','sell') or type(limit) is not int or not 1<=limit<=100:
             raise ValueError('Invalid event type or page size.')
         scope=hashlib.sha256(f'{master}:{kind}'.encode()).hexdigest()[:16]
         cursor=None
@@ -823,7 +1226,7 @@ class WatchStore:
             revision=db.execute("SELECT revision FROM history_revision WHERE singleton=1").fetchone()[0]
             max_id=db.execute("SELECT coalesce(max(id),0) FROM signals WHERE master=?",(master,)).fetchone()[0]
             ceiling=max_id
-            conditions=["s.master=?"]
+            conditions=["s.master=?",_VISIBLE_SIGNAL]
             args=[master]
             if kind!='all':
                 conditions.append("s.kind=?")
@@ -932,50 +1335,113 @@ class WatchStore:
                            (collection_id,address,label,note,int(time.time())))
             return self._collections(db)
 
+    def clear_panel(self, action, master=None):
+        if action not in ('alerts','dashboard','wallet'):
+            raise ValueError('Invalid data management action.')
+        if action=='wallet' and not valid_address(master):
+            raise ValueError('Select a saved master wallet.')
+        if action!='wallet' and master is not None:
+            raise ValueError('Unexpected master wallet.')
+        with self.write() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if action=='wallet' and not db.execute("SELECT 1 FROM watches WHERE address=?", (master,)).fetchone():
+                raise InvestigationNotFound('Wallet not on the watchlist.')
+            cutoff=db.execute("SELECT coalesce(max(id),0) FROM signals").fetchone()[0]
+            # Clear presentation history without removing deduplication keys, funding evidence or checkpoints.
+            db.execute("""INSERT INTO panel_reset(scope,master,cutoff) VALUES(?,?,?)
+                ON CONFLICT(scope,master) DO UPDATE SET cutoff=max(cutoff,excluded.cutoff)""",
+                       (action,master or '',cutoff))
+            if action=='dashboard':
+                db.execute("INSERT OR IGNORE INTO panel_hidden_tokens SELECT master,mint FROM launches")
+            elif action=='wallet':
+                db.execute("INSERT OR IGNORE INTO panel_hidden_tokens SELECT master,mint FROM launches WHERE master=?",(master,))
+            db.execute("UPDATE history_revision SET revision=revision+1 WHERE singleton=1")
+        return {'ok':True}
+
+    def _live_activity(self, db, now):
+        interval=20
+        start=now-299
+        buckets=[{} for _ in range(15)]
+        for row in db.execute("""SELECT (s.detected_at-?)/? AS bucket,s.kind,count(*) AS n
+            FROM signals s JOIN watches w ON w.address=s.master
+            WHERE s.historical=0 AND w.active=1
+            AND (s.live=1 OR (s.kind='sol' AND abs(s.ts-s.detected_at)<=180))
+            AND s.detected_at BETWEEN ? AND ? AND """+_VISIBLE_SIGNAL+"""
+            GROUP BY bucket,s.kind""",(start,interval,start,now)):
+            if 0<=row['bucket']<len(buckets):
+                buckets[row['bucket']][row['kind']]=row['n']
+        return {'from_ts':start,'to_ts':now,'interval_sec':interval,'buckets':buckets}
+
     def state(self, after):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            return self._panel_state(db,after)
+
+    def _panel_state(self,db,after):
+        def rows(query,values=()):
+            return [dict(row) for row in db.execute(query,values)]
+        resets=rows("SELECT scope,master,cutoff FROM panel_reset")
+        visibility={'dashboard':0,'alerts':0,'wallets':{}}
+        for reset in resets:
+            if reset['scope']=='wallet':
+                visibility['wallets'][reset['master']]=reset['cutoff']
+            else:
+                visibility[reset['scope']]=reset['cutoff']
+
         # If a tab falls far behind, deliver the next page, not the newest page.
         event_columns=_EVENT_COLUMNS
-        events=self.rows("SELECT * FROM ("+event_columns+
-                         " WHERE s.id>? ORDER BY CASE WHEN ?>0 THEN s.id ELSE -s.id END LIMIT 150) ORDER BY id DESC",(after,after))
-        corrections=self.rows(event_columns+" WHERE s.id<=? AND s.corrected_at IS NOT NULL ORDER BY s.corrected_at DESC,s.id DESC LIMIT 150",(after,)) if after else []
+        events=rows("SELECT * FROM ("+event_columns+
+                         " WHERE "+_VISIBLE_SIGNAL+" AND s.id>? ORDER BY CASE WHEN ?>0 THEN s.id ELSE -s.id END LIMIT 150) ORDER BY id DESC",(after,after))
+        corrections=rows(event_columns+" WHERE "+_VISIBLE_SIGNAL+" AND s.id<=? AND s.corrected_at IS NOT NULL ORDER BY s.corrected_at DESC,s.id DESC LIMIT 150",(after,)) if after else []
         for event in events+corrections:
             self._decode_event(event)
-        tokens = self.rows("""
+        tokens = rows("""
           SELECT l.mint,l.master,l.creator,l.signature,l.ts,l.symbol,w.label AS cluster,
             CASE WHEN l.pool IS NULL THEN 'pump.fun' ELSE 'PumpSwap' END AS venue,l.pool
-          FROM launches l JOIN watches w ON w.address=l.master ORDER BY l.ts DESC LIMIT 200
+          FROM launches l JOIN watches w ON w.address=l.master WHERE """+_VISIBLE_TOKEN+""" ORDER BY l.ts DESC LIMIT 200
         """)
         for token in tokens:
             if not valid_symbol(token.get("symbol")):
                 token["symbol"] = None
         cursor = max((x['id'] for x in events),default=after)
-        counts = self.rows("""
+        counts = rows("""
             SELECT (SELECT COUNT(*) FROM links)+(SELECT COUNT(*) FROM watches) AS wallets,
                    (SELECT COUNT(*) FROM watches) AS clusters,
-                   (SELECT COUNT(*) FROM launches) AS tokens,
-                   (SELECT COUNT(*) FROM signals) AS signals
+                   (SELECT COUNT(*) FROM launches l WHERE """+_VISIBLE_TOKEN+""") AS tokens,
+                   (SELECT COUNT(*) FROM signals s WHERE """+_VISIBLE_SIGNAL+""") AS signals
         """)[0]
         clusters = []
-        watches = self.watches()
+        watches = [{**r,"active":0,"exchange":self.exchange_labels.get(r["address"])} if r["address"] in self.excluded else r for r in rows("SELECT * FROM watches ORDER BY rowid")]
         for row in watches:
             master = row['address']
             if master in self.excluded: continue
-            links = self.rows("SELECT address,parent,depth,signature FROM links WHERE master=? ORDER BY depth,rowid",
+            links = rows("SELECT address,parent,depth,signature FROM links WHERE master=? ORDER BY depth,rowid",
                               (master,))
-            with closing(self.connect()) as db:
-                links=[{**link,'depth':self._path_depth(db,master,link['address']),**self.confidence(db,master,link['address'])} for link in links
+            links=[{**link,'depth':self._path_depth(db,master,link['address']),**self.confidence(db,master,link['address'])} for link in links
                        if self._allowed_path(db,master,link['address'])]
-            clusters.append({'master':master,'cluster':row['label'],
+            cutoff=visibility['wallets'].get(master)
+            graph_cleared=cutoff is not None and not db.execute(
+                "SELECT 1 FROM signals WHERE master=? AND id>? LIMIT 1",(master,cutoff)).fetchone()
+            clusters.append({'master':master,'cluster':row['label'],'graph_cleared':graph_cleared,
+                             'evidence_summary':self._flow_summary(db,master),
+                             'observed_edges':[] if graph_cleared else [self._flow_leg(edge) for edge in db.execute("""SELECT * FROM flow_evidence
+                               WHERE master=? ORDER BY slot DESC,tx_index DESC,ordinal DESC LIMIT 30""",(master,))],
                              'wallets':[{'address':master,'depth':0,'parent':None,'signature':None,
                                          'confidence':'master','evidence_count':0,'evidence':[]}]+links})
         counts['wallets']=sum(len(cluster['wallets']) for cluster in clusters)
+        for cluster in clusters:
+            if cluster['graph_cleared']:
+                cluster['wallets']=cluster['wallets'][:1]
         counts['clusters']=len(clusters)
-        delivery = {str(r['id']):r['telegram'] for r in self.rows(
-            "SELECT id,telegram FROM signals ORDER BY id DESC LIMIT 160")}
-        deferred=self.rows("""SELECT (SELECT COUNT(*) FROM deferred_events) AS pending,
+        counts['observed_edge_count']=sum(cluster['evidence_summary']['observed_edge_count'] for cluster in clusters)
+        counts['observed_address_count']=sum(cluster['evidence_summary']['observed_address_count'] for cluster in clusters)
+        delivery = {str(r['id']):r['telegram'] for r in rows(
+            "SELECT id,telegram FROM signals s WHERE "+_VISIBLE_SIGNAL+" ORDER BY id DESC LIMIT 160")}
+        deferred=rows("""SELECT (SELECT COUNT(*) FROM deferred_events) AS pending,
             coalesce(sum(expired),0) AS expired,coalesce(sum(dropped),0) AS dropped FROM deferred_stats""")[0]
         return dict(watches=watches,events=events,tokens=tokens,clusters=clusters,metrics=counts,
-                    last_id=cursor,delivery=delivery,graph_deferred=deferred,corrections=corrections)
+                    last_id=cursor,delivery=delivery,graph_deferred=deferred,corrections=corrections,panel_visibility=visibility,
+                    live_activity=self._live_activity(db,int(time.time())))
 
     def claim_telegram(self):
         now = int(time.time())
@@ -983,7 +1449,7 @@ class WatchStore:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("""
                 SELECT s.*,w.label AS cluster FROM signals s JOIN watches w ON w.address=s.master
-                WHERE s.telegram='pending' AND s.next_attempt<=? ORDER BY s.id LIMIT 1
+                WHERE s.telegram='pending' AND s.historical=0 AND s.next_attempt<=? ORDER BY s.id LIMIT 1
             """,(now,)).fetchone()
             if not row:
                 return None
