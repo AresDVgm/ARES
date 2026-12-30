@@ -1,4 +1,14 @@
-# ARES beta preview 3
+# ARES beta preview 4
+
+- Added launch evidence and funding history inspection.
+- Added optional account-specific RPC and transaction streaming connections.
+- Updated documentation and the user guide.
+- Published a plain functional workspace without the hosted-site visual identity.
+- Expanded account isolation and regression tests.
+
+This remains a preview for closed-beta preparation.
+
+## Beta preview 3
 
 - Improved funding detection, accumulation signals and evidence-backed wallet connections.
 - Improved historical recovery and prioritization of wallet activity.

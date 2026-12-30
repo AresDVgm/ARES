@@ -186,6 +186,14 @@ class WebHandler(BaseHTTPRequestHandler):
         session=self.auth()
         if path.path=='/api/session':
             self.reply(HTTPStatus.OK,self.server.session_info(session))
+        elif path.path=='/api/connections' and self.server.beta:
+            account=self.server.gate.identity(session)
+            if not account:self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.');return
+            if not self.server.allow_read(session,'research'):
+                self.error(HTTPStatus.TOO_MANY_REQUESTS,'Too many panel requests. Try again shortly.');return
+            try:self.reply(HTTPStatus.OK,self.server.tenants.connection_status(account['id']))
+            except ValueError as exc:self.error(HTTPStatus.BAD_REQUEST,str(exc))
+            except Exception:self.error(HTTPStatus.INTERNAL_SERVER_ERROR,'Personal connections are temporarily unavailable.')
         elif path.path=='/api/telegram' and self.server.beta:
             account=self.server.gate.identity(session)
             if not account:self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.');return
@@ -193,7 +201,7 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.error(HTTPStatus.TOO_MANY_REQUESTS,'Too many panel requests. Try again shortly.')
                 return
             self.reply(HTTPStatus.OK,self.server.personal_telegram.status(account['id']))
-        elif path.path in ('/api/investigation','/api/cluster-history','/api/collections'):
+        elif path.path in ('/api/investigation','/api/cluster-history','/api/collections','/api/launch-profile'):
             service=self.server.resolve(session)
             if service is None:
                 self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.')
@@ -210,6 +218,10 @@ class WebHandler(BaseHTTPRequestHandler):
                     if set(query)!={'address'}:
                         raise ValueError('Enter an investigation address.')
                     outcome=service.store.investigation(query['address'])
+                elif path.path=='/api/launch-profile':
+                    if set(query)!={'master','mint'}:
+                        raise ValueError('Enter a saved master and token mint.')
+                    outcome=service.store.launch_profile(query['master'],query['mint'])
                 elif path.path=='/api/cluster-history':
                     if not set(query)<={'master','kind','before','limit'} or 'master' not in query:
                         raise ValueError('Invalid history query.')
@@ -286,6 +298,21 @@ class WebHandler(BaseHTTPRequestHandler):
             self.error(HTTPStatus.INTERNAL_SERVER_ERROR,'The local ARES service could not complete the request.')
 
     def route(self,path,payload):
+        if self.server.beta and path not in ('/api/login','/api/register','/api/logout'):
+            account=self.server.gate.identity(self.auth())
+            if not account:self.error(HTTPStatus.UNAUTHORIZED,'Sign in to ARES.');return None
+            if path.startswith('/api/connections/'):
+                action=path.rsplit('/',1)[1]
+                if action.startswith('save-') and not self.server.allow_lookup(self.auth()):
+                    self.error(HTTPStatus.TOO_MANY_REQUESTS,'Too many verification attempts. Try again shortly.');return None
+                return self.server.tenants.connection_action(account['id'],action,payload)
+            if path.startswith('/api/telegram/'):
+                return self._route(path,payload)
+            with self.server.tenants.account_lock(account['id']):
+                return self._route(path,payload)
+        return self._route(path,payload)
+
+    def _route(self,path,payload):
         if path=='/api/login':
             session,error=self.server.gate.verify(payload.get('username'),payload.get('password'))
             if not session:

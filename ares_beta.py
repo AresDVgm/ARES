@@ -24,6 +24,7 @@ from web_stream import transaction_keys
 from web_store import WatchStore
 from beta_telegram import TelegramSubscriptions
 from personal_bots import PersonalBotSubscriptions
+from personal_connections import PersonalConnections, CredentialUnavailable
 
 BASE=Path(__file__).resolve().parent
 USERNAME=re.compile(r'[a-z0-9][a-z0-9_.@-]{2,63}\Z')
@@ -193,6 +194,12 @@ class TenantMonitors:
         self.offline=offline
         self.lock=threading.RLock()
         self.monitors={}
+        self.account_locks={}
+        self.personal_feeds={}
+        self.personal_routes={}
+        self.retiring=set()
+        self.personal_stream_accounts=set()
+        self.connections=PersonalConnections(self.root/'personal-connections.sqlite3',offline=offline)
         self.closed=False
         self.routes={}
         self.wallet_routes={}
@@ -205,7 +212,8 @@ class TenantMonitors:
 
     def stream_addresses(self):
         with self.lock:
-            monitors=list(self.monitors.values())
+            monitors=[monitor for account,monitor in self.monitors.items()
+                      if account not in self.personal_stream_accounts and account not in self.retiring]
         routes={}
         for monitor in monitors:
             for watch in monitor.store.watches():
@@ -236,8 +244,10 @@ class TenantMonitors:
     def dispatch_yellowstone(self,signature,tx):
         keys=transaction_keys(tx)
         with self.lock:
-            monitors={monitor for key in keys for monitor in self.wallet_routes.get(key,())}
-            controls={monitor for key in keys for monitor in self.control_routes.get(key,())}-monitors
+            eligible={monitor for account,monitor in self.monitors.items()
+                      if account not in self.personal_stream_accounts and account not in self.retiring}
+            monitors={monitor for key in keys for monitor in self.wallet_routes.get(key,())}&eligible
+            controls=({monitor for key in keys for monitor in self.control_routes.get(key,())}&eligible)-monitors
         # An authority-only reference never consumes a wallet ingestion slot unless it contains
         # a real canonical pool migration; ordinary pool traffic has no subscribed address.
         if controls and any(event['kind']=='migration' for event in verified_pump(tx)):
@@ -245,25 +255,173 @@ class TenantMonitors:
         for monitor in monitors:
             monitor.enqueue_yellowstone(signature,tx)
 
-    def get(self,account_id):
+    def account_lock(self,account_id):
         if not re.fullmatch(r'[a-f0-9]{32}',account_id):raise ValueError('Invalid account.')
         with self.lock:
+            return self.account_locks.setdefault(account_id,threading.RLock())
+
+    @staticmethod
+    def _workers_alive(monitor):
+        return any(thread and thread.is_alive() for thread in (
+            monitor.worker,monitor.flow_worker,monitor.history.thread,monitor.migrations.thread,
+            monitor.stream_thread,monitor.stream_ingest_thread,monitor.delivery,monitor.yellowstone_worker))
+
+    def _load_connection(self,account,kind):
+        try:return self.connections.load(account,kind),False
+        except CredentialUnavailable:return None,True
+
+    def _personal_addresses(self,account,monitor):
+        wallets=monitor.stream_wallets()
+        controls=monitor.stream_controls()
+        with self.lock:
+            if self.monitors.get(account) is not monitor or account in self.retiring:return ()
+            self.personal_routes[account]=(set(wallets),set(controls))
+        return tuple(dict.fromkeys(wallets+controls))
+
+    def _personal_dispatch(self,account,monitor,signature,tx):
+        with self.lock:
+            if self.monitors.get(account) is not monitor or account not in self.personal_feeds or account in self.retiring:
+                return
+            wallets,controls=self.personal_routes.get(account,((),()))
+        keys=transaction_keys(tx)
+        if keys.intersection(wallets) or (
+                keys.intersection(controls) and any(ev['kind']=='migration' for ev in verified_pump(tx))):
+            monitor.enqueue_yellowstone(signature,tx)
+
+    def get(self,account_id):
+        if not re.fullmatch(r'[a-f0-9]{32}',account_id):raise ValueError('Invalid account.')
+        # Delivery workers can hold their own lock while reading the store. A live monitor
+        # can be returned without acquiring the mutation lock, avoiding a lock inversion.
+        with self.lock:
             if self.closed:raise RuntimeError('Beta stopping.')
-            if account_id not in self.monitors:
-                directory=private_dir(self.root/account_id)
-                store=WatchStore(directory/'ares.sqlite3')
-                if os.name!='nt':store.path.chmod(0o600)
-                monitor=Monitor(store,self.rpc,offline=self.offline,telegram=False)
-                self.monitors[account_id]=monitor
+            existing=self.monitors.get(account_id)
+            if existing is not None and account_id not in self.retiring and not existing.stop_event.is_set():
+                return existing
+            if account_id in self.retiring and existing is not None and self._workers_alive(existing):
+                raise ValueError('Wait for the previous monitoring worker to stop.')
+        with self.account_lock(account_id),self.lock:
+            if self.closed:raise RuntimeError('Beta stopping.')
+            if account_id in self.monitors:
+                existing=self.monitors[account_id]
+                if not existing.stop_event.is_set():return existing
+                if self._workers_alive(existing):raise ValueError('Wait for the previous monitoring worker to stop.')
+                self.monitors.pop(account_id,None)
+                self.retiring.discard(account_id)
+            directory=private_dir(self.root/account_id)
+            store=WatchStore(directory/'ares.sqlite3')
+            if os.name!='nt':store.path.chmod(0o600)
+            personal_rpc,rpc_error=self._load_connection(account_id,'rpc')
+            personal_stream,stream_error=self._load_connection(account_id,'stream')
+            rpc=(Rpc([personal_rpc['endpoint']],interval=1/personal_rpc['rate']) if personal_rpc and not self.offline
+                 else Rpc([]) if rpc_error else self.rpc)
+            monitor=Monitor(store,rpc,offline=self.offline,telegram=False)
+            selected_stream=bool(personal_stream or stream_error)
+            if selected_stream:
+                self.personal_stream_accounts.add(account_id)
+                monitor.stream=None
+            else:
+                self.personal_stream_accounts.discard(account_id)
+            self.monitors[account_id]=monitor
+            try:
                 monitor.start()
-                if self.yellowstone:monitor.enable_yellowstone(self.yellowstone)
-            return self.monitors[account_id]
+                if personal_stream and not self.offline:
+                    from web_yellowstone import YellowstoneFeed
+                    feed=YellowstoneFeed(personal_stream['token'],lambda:self._personal_addresses(account_id,monitor),
+                         lambda signature,tx:self._personal_dispatch(account_id,monitor,signature,tx),
+                         endpoint=personal_stream['endpoint'])
+                    self.personal_feeds[account_id]=feed
+                    monitor.enable_yellowstone(feed)
+                    feed.start()
+                elif not selected_stream and self.yellowstone:
+                    monitor.enable_yellowstone(self.yellowstone)
+                if rpc_error:monitor.log('Personal RPC credential unavailable. Pause and remove or restore it in Settings.','warning')
+                if stream_error:monitor.log('Personal stream credential unavailable. HTTP recovery remains active.','warning')
+            except Exception:
+                self.retiring.add(account_id)
+                feed=self.personal_feeds.pop(account_id,None)
+                if feed:feed.close()
+                monitor.close()
+                raise
+            return monitor
+
+    def connection_status(self,account):
+        with self.account_lock(account):
+            monitor=self.get(account)
+            rpc,rpc_error=self._load_connection(account,'rpc')
+            stream,stream_error=self._load_connection(account,'stream')
+            return dict(available=self.connections.available,
+                        rpc_mode='unavailable' if rpc_error else 'personal' if rpc else 'shared',
+                        rpc_provider=rpc['provider'] if rpc else None,rate=rpc['rate'] if rpc else None,
+                        stream_mode='unavailable' if stream_error else 'personal' if stream else 'shared',
+                        stream_provider=stream['provider'] if stream else None,
+                        stream_status=monitor.yellowstone_feed.status if monitor.yellowstone_feed else monitor.stream.status if monitor.stream else 'off',
+                        active=any(w['active'] for w in monitor.store.watches()))
+
+    def _retire_monitor(self,account,monitor):
+        with self.lock:
+            self.retiring.add(account)
+            feed=self.personal_feeds.pop(account,None)
+            self.personal_routes.pop(account,None)
+            monitor.stop_event.set()
+        if feed:feed.close()
+        monitor.close()
+        if self._workers_alive(monitor):
+            raise ValueError('The previous monitoring worker is stopping. Try again shortly.')
+        with self.lock:
+            self.monitors.pop(account,None)
+            self.retiring.discard(account)
+            self.personal_stream_accounts.discard(account)
+
+    def connection_action(self,account,action,payload):
+        if action not in ('save-rpc','remove-rpc','save-stream','remove-stream'):
+            raise ValueError('Unknown personal connection action.')
+        kind=action.split('-')[1]
+        with self.account_lock(account):
+            monitor=self.get(account)
+            if any(w['active'] for w in monitor.store.watches()):
+                raise ValueError('Pause your active watch before changing connections.')
+            old=self.connections.sealed(account,kind)
+            if action.startswith('save-'):
+                config=self.connections.verify(kind,payload)
+                sealed=self.connections.seal(account,kind,config)
+            else:
+                if payload:raise ValueError('Unexpected connection parameters.')
+                if old is None:return self.connection_status(account)
+                sealed=None
+            self._retire_monitor(account,monitor)
+            try:
+                if kind=='rpc':
+                    # Provider-specific page tokens cannot cross connections. Keep staged records and
+                    # evidence; start unfinished filtered history again from its original boundary.
+                    with monitor.store.write() as db:
+                        db.execute("""UPDATE history_scan SET cursor=NULL,last_slot=NULL,last_index=NULL,last_ts=NULL,
+                            page_end_ts=NULL,terminal=NULL,reason='provider_changed',retry_at=0,scanned=0,
+                            failed_skipped=0,processed=0,covered_from=NULL,covered_to=NULL,
+                            phase=CASE WHEN EXISTS(SELECT 1 FROM history_backlog b WHERE b.master=history_scan.master
+                                AND b.address=history_scan.address) THEN 'draining' ELSE 'scanning' END
+                            WHERE provider='helius' AND phase IN ('scanning','draining') AND ready=1""")
+                self.connections.replace(account,kind,sealed)
+            except Exception:
+                self.get(account)
+                raise
+            try:
+                return self.connection_status(account)
+            except Exception:
+                # Restore the previous credential if local worker initialization failed.
+                with self.lock:failed=self.monitors.get(account)
+                if failed:self._retire_monitor(account,failed)
+                self.connections.replace(account,kind,old,check_capacity=False)
+                self.get(account)
+                raise ValueError('Personal connection could not be activated; previous settings restored.') from None
 
     def close(self):
         with self.lock:
             self.closed=True
             monitors=list(self.monitors.values())
+            feeds=list(self.personal_feeds.values())
+            self.personal_feeds.clear()
         if self.yellowstone:self.yellowstone.close()
+        for feed in feeds:feed.close()
         for monitor in monitors:
             monitor.stop_event.set()
             monitor.stream_wake.set()

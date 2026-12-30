@@ -1,6 +1,6 @@
 # Third-party notices and public-chain fixtures
 
-The embedded JetBrains Mono and Space Grotesk WOFF2 fonts carry their full SIL Open Font License 1.1 copyright notices in `web.html`. Upstream licenses: https://github.com/google/fonts/blob/main/ofl/jetbrainsmono/OFL.txt and https://github.com/google/fonts/blob/main/ofl/spacegrotesk/OFL.txt. These assets remain under OFL; the eventual project license does not relicense them. The brand artwork and avatar-derived logo were generated for ARES and are included with the project. No third-party artwork is knowingly bundled.
+This release uses browser system fonts and contains no embedded font files, product artwork, or landing-page animation. Earlier releases included fonts under their original SIL Open Font License terms.
 
 Pump parser account layouts derive from public interface facts in https://github.com/pump-fun/pump-public-docs/tree/main/idl; no upstream IDL files, SDK, or documentation text are bundled. Solana RPC interface reference: https://solana.com/developers/docs/rpc/http/gettransaction. No third-party implementation source is knowingly included by those references.
 

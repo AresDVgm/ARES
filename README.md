@@ -4,7 +4,7 @@ Canonical source repository: https://github.com/AresDVgm/ARES
 
 Experimental local Solana wallet monitoring and evidence review. ARES analyzes public activity and does not sign transactions, trade, hold funds or recommend investments. Funding links are observations, not proof of common ownership, fraud, or safety.
 
-Latest update: [beta preview 3](CHANGELOG.md). Closed beta preparation is underway.
+Latest update: [beta preview 4](CHANGELOG.md). This repository provides a plain functional interface, not the hosted product’s visual identity. Closed beta preparation is underway.
 
 ## What works
 
@@ -13,6 +13,12 @@ Latest update: [beta preview 3](CHANGELOG.md). Closed beta preparation is underw
 - Durable HTTP RPC checkpoint recovery, exact block signature order, legacy/v0/v1 transaction support, bounded Check Wallet tracing and evidence confidence. English dashboard and theme controls, investigation history, collections, historical recovery, live network activity and compact notifications.
 - Optional per-account Telegram alerts through a dedicated shared or account-owned bot: one-time link, private confirmation code, expiry, explicit settings and disconnect. Raw SOL noise and weak/unknown-confidence trades are not sent.
 - Payment/entitlement modules are sandbox prototypes, not connected to real payments. The legacy single-account server remains available for local compatibility; this guide uses the beta.
+
+## Launch evidence
+
+In Tokens, select Inspect launch for a recorded mint. The profile shows the creator funding path, a recorded purchase per different linked buyer within five minutes after launch, and observed direct shared funding sources within the preceding hour. It also shows earlier recorded launches by the same creator or by different creators along the verified funding route.
+
+The profile reads only stored evidence for the selected watch. It adds no live network request or alert. Unknown transaction order, missing funding evidence and bounded results are disclosed. It does not establish common ownership, reuse of the same capital, or fraud.
 
 ## Local setup
 
@@ -41,6 +47,14 @@ Open <http://127.0.0.1:8766>, register using the printed invitation, and review 
 
 Optional Telegram: users may connect their own bot in Settings; on Linux configure `ARES_TELEGRAM_MASTER_KEY` with a private Fernet key. For the shared bot, set `ARES_PERSONAL_TELEGRAM_TOKEN` and `ARES_PERSONAL_TELEGRAM_USERNAME` on the server only, then restart without `--offline`. Use a dedicated BotFather bot with no webhook or other polling process. In Settings, generate a one-time link, open the bot in a private chat, and enter its eight-digit code in ARES within ten minutes. Alerts are enabled only after confirmation and filtered by that account; disable or disconnect in Settings. Real delivery depends on Telegram availability; ambiguous results are not retried. The old global Telegram sender is not used by beta.
 
+## Personal connections
+
+In Connections, Personal connections accepts an account-specific HTTP Mainnet RPC (Helius, QuickNode, or Alchemy) and an independent Yellowstone-compatible gRPC stream (PublicNode, Helius LaserStream, or QuickNode). Pause the watch before changing either. ARES verifies HTTP Mainnet genesis and a confirmed slot; for gRPC it requires a confirmed-slot update. Secrets are not returned to the browser. Shared connections remain the default; a configured personal RPC does not silently fall back to the shared credential. The beta caps a personal RPC budget at 1, 2, 4 or 6 requests per second and supports up to 20 personal configurations of each kind per server.
+
+To obtain a free PublicNode token, create an [Allnodes account](https://crypto.allnodes.com/signup), open [PublicNode Tokens](https://crypto.allnodes.com/publicnode), and generate the token. Select PublicNode Yellowstone in Connections, paste the token, and verify. The Mainnet endpoint is filled in. See the [provider instructions](https://solana.publicnode.com/). Paid Helius LaserStream and QuickNode connections require the correct Mainnet endpoint, token and entitled plan. Connection speed does not establish alert latency or coverage.
+
+On Windows the per-account credentials are protected with DPAPI. On Linux, configure a separate persistent Fernet key using the server-only environment variable ARES_CONNECTION_MASTER_KEY. Protect this key with the same permissions as the service credentials; keep it outside version control and back it up privately. If the key is unavailable, existing protected connections fail closed and can be removed or restored. The account-binding check prevents transplanting a ciphertext record to a different account. Providers receive the wallet or transaction queries needed for that user's monitoring.
+
 ## Optional dashboard tests
 
 Install Playwright locally (npm install --no-save playwright, then npx playwright install chromium). Run node test_dashboard_workspace.cjs and node test_live_activity_ui.cjs. The browser fixtures use synthetic events and do not send chain or Telegram requests. Set ARES_TEST_CHROME to an existing Chromium executable if needed.
@@ -53,4 +67,4 @@ The local beta is not independently security audited or production hardened. Pub
 
 ## License and attribution
 
-ARES source code is licensed under GNU AGPL version 3 only (`AGPL-3.0-only`; see [LICENSE](LICENSE), https://www.gnu.org/licenses/agpl-3.0.html). The owner selected this license; third-party fonts keep their OFL terms. Operators modifying ARES who allow users to interact with it remotely must prominently offer those users access to the Corresponding Source for the running version at no charge (AGPL section 13). The interface links to the canonical repository above. Before deploying a network-accessible version, confirm that the link offers the Corresponding Source of the exact running version at no charge. Operators of modified deployments must replace all Source links in `web.html` with the repository or archive for their own corresponding running source; the upstream link alone is not sufficient. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Fonts remain subject to their own OFL terms. Public chain fixture facts are not a license grant over third-party branding or creative metadata.
+ARES source code is licensed under GNU AGPL version 3 only (`AGPL-3.0-only`; see [LICENSE](LICENSE), https://www.gnu.org/licenses/agpl-3.0.html). This distribution contains no hosted-site artwork, animation, or embedded fonts. Operators modifying ARES who allow users to interact with it remotely must prominently offer those users access to the Corresponding Source for the running version at no charge (AGPL section 13). The interface links to the canonical repository above. Before deploying a network-accessible version, confirm that the link offers the Corresponding Source of the exact running version at no charge. Operators of modified deployments must replace all Source links in `web.html` with the repository or archive for their own corresponding running source; the upstream link alone is not sufficient. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Public chain fixture facts are not a license grant over third-party branding or creative metadata.

@@ -41,3 +41,7 @@ investigation-*.png
 watchlists-*.png
 
 alert-compact-*.png
+
+output/
+after-*.png
+before-*.png

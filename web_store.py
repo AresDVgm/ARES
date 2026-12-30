@@ -1203,6 +1203,146 @@ class WatchStore:
                     **confidence,'path':path[:16],'truncated':truncated,'evidence_missing':missing})
         return answer
 
+    def launch_profile(self, master, mint):
+        if not valid_address(master) or not valid_address(mint):
+            raise ValueError('Enter valid Solana addresses.')
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            row=db.execute("SELECT l.* FROM launches l JOIN watches w ON w.address=l.master "
+                           "WHERE l.master=? AND l.mint=? AND "+_VISIBLE_TOKEN,(master,mint)).fetchone()
+            if row is None:
+                raise InvestigationNotFound('Launch not found in this watch.')
+            launch=dict(row)
+            if self.known(db,master,launch['creator'],launch,inclusive=False) is None:
+                raise InvestigationNotFound('Launch funding path is no longer established.')
+            creator_path=self._launch_path(db,master,launch['creator'],launch)
+            buyers,trades_truncated,unordered,missing_paths=self._launch_buyers(db,master,launch)
+            participants={launch['creator'],*(buyer['wallet'] for buyer in buyers)}
+            sources,funding_truncated=self._launch_sources(db,master,launch,participants)
+            prior_rows=db.execute("SELECT l.mint,l.symbol,l.signature,l.ts,l.slot,l.tx_index,l.ordinal "
+                                  "FROM launches l WHERE l.master=? AND l.creator=? AND l.mint<>? "
+                                  "AND l.slot<=? AND "+_VISIBLE_TOKEN+
+                                  " ORDER BY l.slot DESC,coalesce(l.tx_index,-1) DESC,l.ordinal DESC LIMIT 101",
+                                  (master,launch['creator'],mint,launch['slot'])).fetchall()
+            previous=[dict(row) for row in prior_rows if self.before(dict(row),launch)]
+            related,related_truncated=self._launch_related(db,master,launch,creator_path)
+            return dict(master=master,mint=mint,creator=launch['creator'],signature=launch['signature'],
+                        creator_path=creator_path,related_branch_launches=related,related_truncated=related_truncated,
+                        ts=launch['ts'],purchase_window_sec=300,funding_window_sec=3600,
+                        scope='observed_watch_only',network_coverage_complete=False,
+                        buyers=buyers,shared_sources=sources,previous_creator_launches=previous[:50],
+                        trades_truncated=trades_truncated,funding_truncated=funding_truncated,
+                        previous_truncated=len(prior_rows)>100 or len(previous)>50,
+                        unordered_trades=unordered,unverified_buyer_paths=missing_paths)
+
+    def _launch_path(self, db, master, wallet, point):
+        if self.known(db,master,wallet,point,inclusive=False) is None:
+            return None
+        edges=[]
+        while wallet!=master:
+            link=db.execute("SELECT parent,signature,slot,tx_index,ordinal FROM links WHERE master=? AND address=?",
+                            (master,wallet)).fetchone()
+            proof=db.execute("SELECT sender,recipient,signature,slot,tx_index,ordinal,ts,amount_sol "
+                             "FROM funding_evidence WHERE master=? AND sender=? AND recipient=? "
+                             "AND signature=? AND ordinal=? AND slot=? AND tx_index IS ?",
+                             (master,link['parent'],wallet,link['signature'],link['ordinal'],link['slot'],link['tx_index'])).fetchone()
+            if proof is None:
+                return None
+            edges.append(dict(proof))
+            wallet=link['parent']
+        return list(reversed(edges))
+
+    def _launch_related(self, db, master, launch, creator_path):
+        if not creator_path:
+            return [],False
+        upstream={edge['sender'] for edge in creator_path}
+        branch=upstream-{master}
+        rows=db.execute("SELECT l.* FROM launches l WHERE l.master=? AND l.creator<>? AND l.slot<=? AND "+
+                        _VISIBLE_TOKEN+" ORDER BY l.slot DESC,coalesce(l.tx_index,-1) DESC,l.ordinal DESC LIMIT 201",
+                        (master,launch['creator'],launch['slot'])).fetchall()
+        related=[]
+        for row in rows[:200]:
+            prior=dict(row)
+            if not self.before(prior,launch):
+                continue
+            path=self._launch_path(db,master,prior['creator'],prior)
+            if path is None:
+                continue
+            shared=sorted(branch.intersection(edge['sender'] for edge in path))
+            previous_creator_on_path=prior['creator'] in upstream
+            if shared or previous_creator_on_path:
+                record={key:prior[key] for key in ('mint','creator','signature','symbol','ts')}
+                related.append({**record,'shared_intermediaries':shared,'funding_path':path,
+                                'previous_creator_on_path':previous_creator_on_path})
+        return related[:20],len(rows)>200 or len(related)>20
+
+    def _launch_buyers(self, db, master, launch):
+        rows=db.execute("""SELECT * FROM candidates WHERE master=? AND mint=? AND kind='buy'
+                         AND slot>=? AND ts>=? AND ts<=?
+                         ORDER BY slot,coalesce(tx_index,2147483647),ordinal,signature LIMIT 1001""",
+                        (master,launch['mint'],launch['slot'],launch['ts'],launch['ts']+300)).fetchall()
+        buyers={}
+        unordered=0
+        missing_paths=0
+        for raw in rows[:1000]:
+            trade=dict(raw)
+            wallet=trade['wallet']
+            if wallet==launch['creator'] or wallet in buyers or wallet in self.excluded:
+                continue
+            if not self.before(launch,trade):
+                if launch['slot']==trade['slot'] and launch['signature']!=trade['signature'] and (
+                        launch['tx_index'] is None or trade['tx_index'] is None):
+                    unordered+=1
+                continue
+            if self.known(db,master,wallet,trade,inclusive=False) is None:
+                continue
+            if trade['venue']=='PumpSwap':
+                move=dict(slot=launch['pool_slot'],signature=launch['pool_signature'],
+                          tx_index=launch['pool_tx_index'],ordinal=launch['pool_ordinal'])
+                if not launch['pool_verified'] or not launch['pool'] or trade['pool']!=launch['pool'] or not self.before(move,trade):
+                    continue
+            elif trade['venue']!='pump.fun':
+                continue
+            path=self._launch_path(db,master,wallet,trade)
+            if path is None:
+                missing_paths+=1
+                continue
+            buyers[wallet]={**{key:trade[key] for key in ('wallet','signature','ts','slot','tx_index','ordinal','venue')},
+                            'funding_path':path}
+        return list(buyers.values()),len(rows)>1000,unordered,missing_paths
+
+    def _launch_sources(self, db, master, launch, participants):
+        # Count direct, observed pre-launch transfers, never infer ownership from a shared payer.
+        recipients=sorted(participants)
+        placeholders=','.join('?' for _ in recipients)
+        rows=db.execute(f"""SELECT sender,recipient,signature,slot,tx_index,ordinal,ts,lamports,boundary
+                            FROM flow_evidence WHERE master=? AND recipient IN ({placeholders})
+                            AND ts BETWEEN ? AND ? AND slot<=? AND boundary IS NULL
+                            ORDER BY slot DESC,coalesce(tx_index,-1) DESC,ordinal DESC LIMIT 5001""",
+                        (master,*recipients,launch['ts']-3600,launch['ts'],launch['slot'])).fetchall()
+        payers={}
+        for raw in rows[:5000]:
+            payment=dict(raw)
+            sender,recipient=payment['sender'],payment['recipient']
+            if sender==recipient or sender in self.excluded or recipient in self.excluded or not self.before(payment,launch):
+                continue
+            group=payers.setdefault(sender,{'sender':sender,'recipients':{},'lamports':0,'transfer_count':0})
+            group['lamports']+=payment['lamports']
+            group['transfer_count']+=1
+            if recipient not in group['recipients']:
+                group['recipients'][recipient]={**payment,'lamports':str(payment['lamports'])}
+        shared=[]
+        for group in payers.values():
+            if len(group['recipients'])<2:
+                continue
+            evidence=list(group['recipients'].values())
+            shared.append(dict(sender=group['sender'],recipient_count=len(evidence),
+                               includes_creator=launch['creator'] in group['recipients'],
+                               observed_lamports=str(group['lamports']),transfer_count=group['transfer_count'],
+                               evidence=evidence[:8],evidence_truncated=len(evidence)>8))
+        shared.sort(key=lambda group:(not group['includes_creator'],-group['recipient_count'],group['sender']))
+        return shared[:20],len(rows)>5000 or len(shared)>20
+
     def cluster_history(self,master,kind='all',before=None,limit=100):
         if not valid_address(master):
             raise ValueError('Enter a valid saved master address.')

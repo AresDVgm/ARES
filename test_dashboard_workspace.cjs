@@ -27,8 +27,8 @@ for(const [width,height] of [[1440,900],[390,844],[320,568]]){
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
  assert.equal(await page.locator('.metric[data-key=tokens] b').textContent(),'13');
  assert.equal(await page.locator('.dash-stream').textContent(),'Yellowstone connected');
- assert.deepEqual(await page.locator('#nav button').allTextContents(),['Dashboard','Tokens','Clusters','Investigation','Cluster history','Check wallet','Watchlists','Settings','User Guide']);
- assert.deepEqual(await page.locator('#mobile-nav option').allTextContents(),['Dashboard','Tokens','Clusters','Investigation','Cluster history','Check wallet','Watchlists','Settings','User Guide']);
+ assert.deepEqual(await page.locator('#nav button').allTextContents(),['Dashboard','Connections','Tokens','Clusters','Investigation','Cluster history','Check wallet','Watchlists','Settings','User Guide']);
+ assert.deepEqual(await page.locator('#mobile-nav option').allTextContents(),['Dashboard','Connections','Tokens','Clusters','Inspect','History','Check','Watchlists','Settings','Guide']);
  assert.deepEqual(await page.locator('#mobile-dock button').allTextContents(),['Dashboard','Inspect','History','Lists']);
 
  assert.equal(await page.locator('.dash-chart-count').textContent(),'4live events');

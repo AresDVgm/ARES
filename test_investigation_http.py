@@ -90,6 +90,22 @@ class InvestigationHttpTests(unittest.TestCase):
         self.assertEqual(self.request('GET','/api/collections',cookie=self.c2)[0],401)
         self.no_rpc.assert_not_called()
 
+    def test_launch_profile_http_isolation(self):
+        from test_launch_profile import seed,ROOT,MINT
+        seed(self.store)
+        params={'master':ROOT,'mint':MINT}
+        path='/api/launch-profile?'+urlencode(params)
+        self.assertEqual(self.request('GET',path)[0],401)
+        status,body=self.get('/api/launch-profile',params)
+        self.assertEqual(status,200)
+        self.assertEqual(body['master'],ROOT)
+        self.assertEqual(len(body['buyers']),2)
+        self.assertFalse(body['network_coverage_complete'])
+        self.assertEqual(self.get('/api/launch-profile',params,self.c2)[0],404)
+        self.assertEqual(self.get('/api/launch-profile',{'master':ROOT,'mint':'bad'})[0],400)
+        self.assertEqual(self.request('GET',path+'&mint='+MINT,cookie=self.c1)[0],400)
+        self.no_rpc.assert_not_called()
+
     def test_investigation_exact_path_boundaries_and_missing_evidence(self):
         status,body=self.get('/api/investigation',{'address':TARGET})
         self.assertEqual(status,200)

@@ -144,8 +144,9 @@ def decode_update(update):
 
 
 class YellowstoneFeed:
-    def __init__(self, token, addresses, dispatch, *, max_addresses=400):
+    def __init__(self, token, addresses, dispatch, *, max_addresses=400, endpoint=ENDPOINT):
         self.token, self.addresses, self.dispatch = token, addresses, dispatch
+        self.endpoint=endpoint
         self.max_addresses = max_addresses
         self.stop_event = threading.Event()
         self.thread = None
@@ -265,7 +266,7 @@ class YellowstoneFeed:
                 self.status = 'waiting_for_wallets'
                 self.stop_event.wait(.5)
                 continue
-            channel = grpc.secure_channel(ENDPOINT, grpc.ssl_channel_credentials(),
+            channel = grpc.secure_channel(self.endpoint, grpc.ssl_channel_credentials(),
                               options=(('grpc.max_receive_message_length',5*1024*1024),))
             control = queue.Queue(maxsize=32)
             self.status = 'connecting'
@@ -276,7 +277,7 @@ class YellowstoneFeed:
                     if self.stop_event.is_set():
                         break
                     if self.status != 'connected':
-                        logging.info('Yellowstone confirmed stream connected; Helius recovery remains active.')
+                        logging.info('Yellowstone confirmed stream connected; RPC recovery remains active.')
                     self.status = 'connected'
                     wait = 1
                     now = time.time()
